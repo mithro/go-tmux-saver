@@ -158,6 +158,12 @@ jobs:
           if [ "$ARCH" = riscv64 ]; then
             docker run --privileged --rm tonistiigi/binfmt --install riscv64
           fi
+          # Not every ARM64 runner can run 32-bit ARM code itself (some
+          # server CPUs have no AArch32): without QEMU registered for it, an
+          # arm/v7 container fails with "exec format error" on those hosts.
+          if [ "$ARCH" = armhf ]; then
+            docker run --privileged --rm tonistiigi/binfmt --install arm
+          fi
           for suite in $SUITES; do
             # A Raspbian suite's package is tested in Debian armhf of the same
             # codename: it is the same ARMv6 binary, and tmux comes from the
