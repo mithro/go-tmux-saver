@@ -16,6 +16,14 @@ folder-trust dialog) → `go-tmux-saver claude-suspend` it → assert the
 `save` records the same session id → press Enter on the placeholder →
 assert Claude relaunches → suspend again, then tear the server down.
 
+Claude runs in a second config directory (CLAUDE_CONFIG_DIR=$HOME/.claude-work,
+as a claude-profile profile would) and with a flag (--verbose), so the same
+run checks the profile and flag handling: the typed placeholder carries
+`-- --verbose`, and the process Enter starts has that CLAUDE_CONFIG_DIR and
+the same session id. That directory needs only the same pre-seeded
+.claude.json as ~/.claude: the login is the dummy ANTHROPIC_API_KEY of the
+environment, not a file in the config directory.
+
 Requirements: tmux, a `claude` binary on PATH, GTS_BIN pointing at the
 go-tmux-saver build under test. Stdlib only.
 """
@@ -37,6 +45,8 @@ WORK = Path(os.environ.get("GTS_TEST_DIR", "/tmp")) / f"gts-ci-{os.getpid()}"
 HOME = WORK / "home"          # fresh: never the runner's real ~/.claude
 PROJ = HOME / "demo-project"  # NOT nested in any repo: claude walks parent
                               # dirs for project config/trust state
+CONFDIR = HOME / ".claude-work"  # the profile Claude runs in
+FLAG = "--verbose"               # a kept option: the placeholder must replay it
 DATA = WORK / "store"
 CFG = WORK / "config.json"
 API_LOG = WORK / "fake-api-requests.log"
@@ -112,12 +122,17 @@ def main():
     # Skip onboarding, the use-this-API-key dialog and the folder-trust
     # dialog (probe-verified fields). The trust dialog defaults to "No,
     # exit" since Claude Code 2.1.267, so it must not be left to Enter.
-    (HOME / ".claude.json").write_text(json.dumps({
+    # With CLAUDE_CONFIG_DIR set, Claude reads and writes .claude.json inside
+    # that directory instead of $HOME, so the second profile gets a copy.
+    seed = json.dumps({
         "hasCompletedOnboarding": True,
         "theme": "dark",
         "customApiKeyResponses": {"approved": [DUMMY_KEY[-20:]], "rejected": []},
         "projects": {str(PROJ): {"hasTrustDialogAccepted": True}},
-    }))
+    })
+    CONFDIR.mkdir()
+    (HOME / ".claude.json").write_text(seed)
+    (CONFDIR / ".claude.json").write_text(seed)
 
     port = fake_anthropic.serve(log_path=str(API_LOG))
     log(f"fake Anthropic API on 127.0.0.1:{port}")
@@ -136,13 +151,13 @@ def main():
          "tail -f /dev/null")
     tmux("new-window", "-d", "-t", "=default:1", "-n", "claudewin", "-c", str(PROJ),
          f"env {env_line} bash --norc --noprofile")
-    tmux("send-keys", "-t", "=default:1", " claude", "Enter")
+    tmux("send-keys", "-t", "=default:1", f" CLAUDE_CONFIG_DIR={CONFDIR} claude {FLAG}", "Enter")
 
     try:
         wait_for("claude prompt (dialogs answered)", answer_dialogs)
         pid = wait_for("claude process",
                        lambda: next(iter(set(claude_pids()) - before), None))
-        reg = HOME / ".claude" / "sessions" / f"{pid}.json"
+        reg = CONFDIR / "sessions" / f"{pid}.json"
         sid = wait_for("session registry entry",
                        lambda: (json.loads(reg.read_text()).get("sessionId")
                                 if reg.exists() else None))
@@ -155,7 +170,7 @@ def main():
         # answer (or any answer) must not matter to suspend/resume.
         tmux("send-keys", "-t", "=default:1",
              "hello from the go-tmux-saver integration test", "Enter")
-        transcript_glob = HOME / ".claude" / "projects"
+        transcript_glob = CONFDIR / "projects"
         wait_for("transcript persisted",
                  lambda: list(transcript_glob.glob(f"*/{sid}.jsonl")))
         time.sleep(2)  # let the (mock) response round-trip settle
@@ -169,6 +184,10 @@ def main():
         wait_for("placeholder banner", lambda: "Enter = resume" in pane_text())
         if sid[:8] not in pane_text():
             sys.exit(f"banner does not show the session id\n{pane_text()}")
+        # The typed placeholder line carries the session's flags after `--`.
+        if f"-- {FLAG}" not in pane_text():
+            sys.exit(f"placeholder lost the flag, want '-- {FLAG}'\n{pane_text()}")
+        log(f"placeholder carries '-- {FLAG}'")
         captures = list((DATA / "suspend").glob("*.txt"))
         if not captures:
             sys.exit("no saved-output capture written")
@@ -200,6 +219,21 @@ def main():
         wait_for("claude prompt after resume", resumed_prompt_ready)
         time.sleep(3)  # let the restored conversation finish settling
         log(f"resumed: new claude pid={pid2}")
+
+        # The resumed process is in the same profile and is the same session.
+        environ = Path(f"/proc/{pid2}/environ").read_bytes().split(b"\0")
+        if f"CLAUDE_CONFIG_DIR={CONFDIR}".encode() not in environ:
+            sys.exit(f"resumed claude lost CLAUDE_CONFIG_DIR={CONFDIR}")
+        reg2 = CONFDIR / "sessions" / f"{pid2}.json"
+        sid2 = wait_for("resumed session registry entry",
+                        lambda: (json.loads(reg2.read_text()).get("sessionId")
+                                 if reg2.exists() else None))
+        if sid2 != sid:
+            sys.exit(f"resumed a different session: {sid2} != {sid}")
+        cmdline = Path(f"/proc/{pid2}/cmdline").read_bytes().split(b"\0")
+        if FLAG.encode() not in cmdline:
+            sys.exit(f"resumed claude lost {FLAG}: {cmdline}")
+        log(f"resumed claude: CLAUDE_CONFIG_DIR, {FLAG} and session id kept")
 
         # ── suspend again (idempotent parking) and finish ──
         for attempt in (1, 2):
