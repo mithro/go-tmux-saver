@@ -90,8 +90,26 @@ For each Claude pane in the target window it:
    bounded by `--exit-timeout` (default 30 s). On timeout the pane is
    reported and left running — never force-killed, and the placeholder is
    never typed into a live session,
-5. types ` claude-resume <session-id> --saved-output <capture>` into the
-   now-shell pane.
+5. types ` claude-resume <session-id> --saved-output <capture> -- <flags>`
+   into the now-shell pane. The `--` is always written, so an empty flag
+   list is visible; with `--restart` a `--now` comes before it.
+
+### The session's flags are kept
+
+The Claude process's command line is read from `/proc` and the flags it was
+started with (`--model`, `--add-dir`, `--dangerously-skip-permissions`, ...)
+follow the `--`, so the resumed session starts with them again. Not replayed:
+
+- **the prompt**: positional arguments (and everything after a literal `--`),
+- **options that select a session**: `--resume`/`-r`, `--continue`/`-c`,
+  `--session-id`, `--from-pr`, `--teleport`, `--cloud`, `--fork-session`
+  (the placeholder adds its own `--resume`),
+- **options that change where or how it runs**: `--worktree`/`-w`, `--tmux`,
+  `--bg`/`--background`, `--desktop`, and the non-interactive `--print`/`-p`
+  (plus `--version` and `--help`).
+
+Options this build does not know are kept as they are. The rules live in
+`internal/claudeargs`.
 
 Target forms:
 
@@ -100,7 +118,31 @@ claude-suspend 5            # window 5 of the session group you're in ($TMUX_PAN
 claude-suspend rcfiles      # window by name, same session group
 claude-suspend default 5    # explicit session group + window
 claude-suspend --all        # every Claude session on the whole server
+claude-suspend --pane %5    # exactly one pane, wherever it is
 ```
+
+With `--pane` a pane that runs no Claude is reported rather than skipped
+silently (`no Claude in the pane`), and so is one already at the placeholder
+(`already suspended`). `--pane` takes no window argument and no `--all`
+(usage error, exit 2).
+
+### Output for other tools: `--json`, `--restart`
+
+`--json` (with any target form, and with `--dry-run`) prints one JSON array
+instead of the text lines and the summary, followed by a newline; `[]` when
+no pane was considered. One object per Claude pane considered:
+
+```json
+{"pane":"%5","target":"main:4 %5","session_id":"<uuid>","result":"suspended","reason":"..."}
+```
+
+`result` is `suspended`, `skipped`, `failed` or `would suspend` (a dry run);
+`reason` is left out when empty; `session_id` is `""` when the pane has no
+Claude. The exit status is as without `--json`: 1 when any pane failed.
+
+`--restart` makes the typed placeholder carry `--now`, which asks
+`claude-resume` to start the session at once instead of waiting for Enter.
+(`claude-resume` accepts `--now` already; it takes effect in a later change.)
 
 Panes not running Claude are skipped silently; a pane already at the
 placeholder resolves as Claude but has no live process, so it is skipped
