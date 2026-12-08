@@ -69,7 +69,8 @@ jobs:
           - {arch: arm64, goarch: arm64, goarm: "", runner: ubuntu-24.04-arm, platform: linux/arm64,
              suites: [trixie, forky, sid]}
           # ARMv6 (GOARM=6), so the one armhf binary also runs on Raspbian's
-          # ARMv6 Raspberry Pis. The arm64 runners execute armhf natively.
+          # ARMv6 Raspberry Pis. Some arm64 runners execute armhf natively;
+          # for the others the install test registers QEMU.
           - {arch: armhf, goarch: arm, goarm: "6", runner: ubuntu-24.04-arm, platform: linux/arm/v7,
              suites: [trixie, forky, sid, raspbian-trixie, raspbian-forky]}
           # No riscv64 runner: its install test runs under QEMU.
