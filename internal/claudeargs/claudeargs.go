@@ -18,7 +18,14 @@ import "strings"
 // its value dropped or misread, so recheck the help when updating them.
 
 // dropWithValue are flags removed together with the value after them.
-var dropWithValue = set("--session-id")
+//
+// --environment <id> is here because it creates a new cloud session.
+var dropWithValue = set("--session-id", "--environment")
+
+// dropVariadic are flags removed together with every following argument that
+// does not start with "-". --file downloads files at startup, which a resumed
+// session must not do again.
+var dropVariadic = set("--file")
 
 // dropOptional are session-selecting flags with an optional value ("[value]"
 // in the help): the next argument is theirs only when it does not start
@@ -41,13 +48,15 @@ var dropAlone = set("--continue", "-c", "--fork-session", "--print", "-p",
 
 // keepWithValue are flags kept with the one value after them ("<value>").
 var keepWithValue = set("--agent", "--agents", "--append-system-prompt",
-	"--autocompact", "--debug-file", "--effort", "--environment",
+	"--append-system-prompt-file",
+	"--autocompact", "--debug-file", "--effort",
 	"--fallback-model", "--input-format", "--json-schema", "--max-budget-usd",
 	"--max-turns", "--model", "--name", "-n", "--output-format",
-	"--permission-mode", "--permission-prompts", "--plugin-dir",
+	"--permission-mode", "--permission-prompt-tool", "--permission-prompts",
+	"--plugin-dir",
 	"--plugin-url", "--remote-control-session-name-prefix",
 	"--setting-sources", "--settings", "--system-prompt",
-	"--system-prompt-snapshot")
+	"--system-prompt-file", "--system-prompt-snapshot")
 
 // keepOptional are flags kept with an optional value ("[value]"): the next
 // argument is theirs only when it does not start with "-".
@@ -58,7 +67,7 @@ var keepOptional = set("--debug", "-d", "--prompt-suggestions",
 // start with "-" ("<values...>").
 var keepVariadic = set("--add-dir", "--mcp-config", "--allowed-tools",
 	"--allowedTools", "--disallowed-tools", "--disallowedTools", "--betas",
-	"--file", "--tools")
+	"--tools")
 
 func set(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names))
@@ -86,7 +95,12 @@ func Replay(args []string) []string {
 			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 			}
+		case dropVariadic[a]:
+			for i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
 		case dropAlone[a]:
+		case dropsShortWithValue(a):
 		case keepWithValue[a]:
 			out = append(out, a)
 			if i+1 < len(args) {
@@ -118,4 +132,11 @@ func Replay(args []string) []string {
 func dropsWithEquals(a string) bool {
 	name, _, ok := strings.Cut(a, "=")
 	return ok && (dropWithValue[name] || dropOptional[name] || dropAlone[name])
+}
+
+// dropsShortWithValue reports whether a is a short option Replay drops
+// written with its value attached or combined with others (-r<id>, -wfoo,
+// -pc): one token, so no value follows it.
+func dropsShortWithValue(a string) bool {
+	return len(a) > 2 && a[0] == '-' && a[1] != '-' && strings.IndexByte("rwcp", a[1]) >= 0
 }
