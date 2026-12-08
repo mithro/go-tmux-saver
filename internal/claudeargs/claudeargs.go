@@ -131,7 +131,7 @@ func Replay(args []string) []string {
 // drops. The = form is one token, so no value follows it.
 func dropsWithEquals(a string) bool {
 	name, _, ok := strings.Cut(a, "=")
-	return ok && (dropWithValue[name] || dropOptional[name] || dropAlone[name])
+	return ok && (dropWithValue[name] || dropOptional[name] || dropAlone[name] || dropVariadic[name])
 }
 
 // dropsShortWithValue reports whether a is a short option Replay drops

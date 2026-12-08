@@ -90,6 +90,7 @@ func TestReplay(t *testing.T) {
 		{"file dropped with its values",
 			[]string{"--file", "a:b", "c:d", "--model", "opus"},
 			[]string{"--model", "opus"}},
+		{"file=x dropped", []string{"--file=a:b", "--ide"}, []string{"--ide"}},
 		{"unknown flags kept, = kept whole",
 			[]string{"--future", "--x=v", "-z"},
 			[]string{"--future", "--x=v", "-z"}},
