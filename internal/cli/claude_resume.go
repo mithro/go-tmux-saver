@@ -95,6 +95,8 @@ func init() {
 		savedFile := fs.String("saved-output", "", "print this file's content above the banner (claude-suspend's pane capture)")
 		noSaved := fs.Bool("no-saved", false, "print no saved console output above the banner")
 		savedLines := fs.Int("saved-lines", 100, "how many trailing lines of store-looked-up scrollback to print (0 = all; --saved-output files always print whole)")
+		// Accepted, no effect yet: claude-suspend --restart types it.
+		fs.Bool("now", false, "resume without waiting for Enter (claude-suspend --restart types it)")
 		socket := fs.String("socket", "", "override config socket (unused; accepted for uniformity)")
 		dataDir := fs.String("data-dir", "", "override config data dir (for the saved-output store lookup)")
 		cfgPath := fs.String("config", config.Path(), "config file")

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -359,5 +360,296 @@ func TestRunSuspendAll(t *testing.T) {
 	done, failed, err := RunSuspend(context.Background(), d, "", "", true)
 	if err != nil || done != 1 || failed != 0 {
 		t.Fatalf("done=%d failed=%d err=%v", done, failed, err)
+	}
+}
+
+// copyTree copies a small directory tree (the /proc fixtures).
+func copyTree(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.Walk(src, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		if info.IsDir() {
+			return os.MkdirAll(filepath.Join(dst, rel), 0o700)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(dst, rel), data, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// withCmdline makes the fixture's "before" process table show pid's command
+// line as argv (NUL-separated, as /proc does).
+func withCmdline(t *testing.T, d *SuspendDeps, pid string, argv ...string) {
+	t.Helper()
+	before := t.TempDir()
+	copyTree(t, "../procs/testdata/proc", before)
+	data := strings.Join(argv, "\x00") + "\x00"
+	if err := os.WriteFile(filepath.Join(before, pid, "cmdline"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orig := d.Scan
+	n := 0
+	d.Scan = func() (*procs.Table, error) {
+		n++
+		tb, err := orig() // keep the original's call counting (before/after flip)
+		if n == 1 {
+			return procs.Scan(before)
+		}
+		return tb, err
+	}
+}
+
+// typedPlaceholder returns the argv of the last send-keys that types the
+// claude-resume placeholder, split like a POSIX shell would split the
+// single-quoted words (minimal splitter: only '...' and '\” are used).
+func typedPlaceholder(t *testing.T, f *tmuxctl.Fake) []string {
+	t.Helper()
+	var line string
+	for _, c := range f.Calls {
+		if strings.HasPrefix(c, "send-keys") && strings.Contains(c, "claude-resume") {
+			line = c
+		}
+	}
+	if line == "" {
+		t.Fatalf("no placeholder typed:\n%s", strings.Join(f.Calls, "\n"))
+	}
+	// send-keys -t "%5" " 'a' 'b' " Enter  ->  the text between the quotes
+	i := strings.Index(line, `" "`)
+	j := strings.LastIndex(line, `" Enter`)
+	if i < 0 || j < 0 {
+		t.Fatalf("unexpected send-keys shape: %s", line)
+	}
+	text := strings.ReplaceAll(strings.ReplaceAll(line[i+3:j], `\"`, `"`), `\\`, `\`)
+	var argv []string
+	var cur strings.Builder
+	in := false
+	started := false
+	for k := 0; k < len(text); k++ {
+		c := text[k]
+		switch {
+		case in && c == '\'':
+			in = false
+		case in:
+			cur.WriteByte(c)
+		case c == '\'':
+			in, started = true, true
+		case c == '\\' && k+1 < len(text):
+			k++
+			cur.WriteByte(text[k])
+			started = true
+		case c == ' ':
+			if started {
+				argv = append(argv, cur.String())
+				cur.Reset()
+				started = false
+			}
+		default:
+			t.Fatalf("unexpected %q outside quotes in %q", c, text)
+		}
+	}
+	if started {
+		argv = append(argv, cur.String())
+	}
+	return argv
+}
+
+func TestSuspendTypesTheFlags(t *testing.T) {
+	f := suspendFake()
+	d, _ := suspendFixture(t, f, true)
+	withCmdline(t, &d, "101", "claude", "--model", "opus", "hello")
+	if done, failed, err := RunSuspend(context.Background(), d, "default", "1", false); err != nil || done != 1 || failed != 0 {
+		t.Fatalf("done=%d failed=%d err=%v", done, failed, err)
+	}
+	got := typedPlaceholder(t, f)
+	want := []string{"/usr/bin/go-tmux-saver", "claude-resume", suspendSID, "--saved-output", got[4], "--", "--model", "opus"}
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("typed %q, want %q", got, want)
+	}
+	if strings.Contains(strings.Join(f.Calls, "\n"), "hello") {
+		t.Fatal("the old prompt must not be typed")
+	}
+}
+
+func TestSuspendQuotesAwkwardFlags(t *testing.T) {
+	f := suspendFake()
+	d, _ := suspendFixture(t, f, true)
+	awkward := `it's "q"`
+	withCmdline(t, &d, "101", "claude", "--append-system-prompt", awkward)
+	if done, _, err := RunSuspend(context.Background(), d, "default", "1", false); err != nil || done != 1 {
+		t.Fatalf("done=%d err=%v", done, err)
+	}
+	got := typedPlaceholder(t, f)
+	if len(got) < 8 || got[5] != "--" || got[6] != "--append-system-prompt" || got[7] != awkward {
+		t.Fatalf("typed %q", got)
+	}
+}
+
+func TestSuspendEmptyFlagsStillWritesDashDash(t *testing.T) {
+	f := suspendFake()
+	d, _ := suspendFixture(t, f, true)
+	if done, _, err := RunSuspend(context.Background(), d, "default", "1", false); err != nil || done != 1 {
+		t.Fatalf("done=%d err=%v", done, err)
+	}
+	got := typedPlaceholder(t, f)
+	if got[len(got)-1] != "--" {
+		t.Fatalf("typed %q, want a trailing --", got)
+	}
+}
+
+func TestSuspendRestartAddsNow(t *testing.T) {
+	f := suspendFake()
+	d, _ := suspendFixture(t, f, true)
+	d.Restart = true
+	withCmdline(t, &d, "101", "claude", "--model", "opus")
+	if done, _, err := RunSuspend(context.Background(), d, "default", "1", false); err != nil || done != 1 {
+		t.Fatalf("done=%d err=%v", done, err)
+	}
+	got := typedPlaceholder(t, f)
+	want := []string{"--now", "--", "--model", "opus"}
+	if strings.Join(got[5:], "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("typed %q, want ... %q", got, want)
+	}
+}
+
+// onePaneFake is a window with two Claude panes: %5 (pid 100) and %6 (600).
+func onePaneFake() *tmuxctl.Fake {
+	f := suspendFake()
+	f.Replies["list-panes -t \"=default:1\" -F \"#{pane_id}\t#{pane_pid}\""] = []string{"%5\t100", "%6\t600"}
+	f.Replies["capture-pane -p -t \"%6\""] = screenEmptyPrompt
+	f.Replies["capture-pane -epJ -S - -t \"%6\""] = []string{"six"}
+	f.Replies["display-message -p -t \"%6\" \"#{session_name}\t#{window_index}\t#{pane_pid}\""] = []string{"default\t1\t600"}
+	f.Replies["display-message -p -t \"%3\" \"#{session_name}\t#{window_index}\t#{pane_pid}\""] = []string{"default\t1\t300"}
+	f.Replies["display-message -p -t \"%5\" \"#{session_name}\t#{window_index}\t#{pane_pid}\""] = []string{"default\t1\t100"}
+	f.Replies["display-message -p -t \"%7\" \"#{session_name}\t#{window_index}\t#{pane_pid}\""] = []string{"default\t1\t700"}
+	return f
+}
+
+func TestSuspendOnePane(t *testing.T) {
+	f := onePaneFake()
+	d, out := suspendFixture(t, f, true)
+	done, failed, err := RunSuspendPane(context.Background(), d, "%6")
+	if err != nil || done != 1 || failed != 0 {
+		t.Fatalf("done=%d failed=%d err=%v\n%s", done, failed, err, out.String())
+	}
+	joined := strings.Join(f.Calls, "\n")
+	if !strings.Contains(joined, `send-keys -t "%6" "/exit"`) {
+		t.Fatalf("%%6 got no /exit:\n%s", joined)
+	}
+	if strings.Contains(joined, `"%5"`) {
+		t.Fatalf("%%5 must not be touched:\n%s", joined)
+	}
+}
+
+type jsonResult struct {
+	Pane      string `json:"pane"`
+	Target    string `json:"target"`
+	SessionID string `json:"session_id"`
+	Result    string `json:"result"`
+	Reason    string `json:"reason"`
+}
+
+func decodeResults(t *testing.T, out string) []jsonResult {
+	t.Helper()
+	if !strings.HasSuffix(out, "\n") {
+		t.Fatalf("JSON must end in a newline: %q", out)
+	}
+	var rs []jsonResult
+	if err := json.Unmarshal([]byte(out), &rs); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out)
+	}
+	return rs
+}
+
+func TestSuspendPaneJSON(t *testing.T) {
+	ctx := context.Background()
+	// (a) a shell pane
+	f := onePaneFake()
+	d, out := suspendFixture(t, f, true)
+	d.JSON = true
+	done, failed, err := RunSuspendPane(ctx, d, "%3")
+	if err != nil || done != 0 || failed != 0 {
+		t.Fatalf("a: done=%d failed=%d err=%v", done, failed, err)
+	}
+	rs := decodeResults(t, out.String())
+	if len(rs) != 1 || rs[0].Pane != "%3" || rs[0].SessionID != "" || rs[0].Result != "skipped" || rs[0].Reason != "no Claude in the pane" {
+		t.Fatalf("a: %+v", rs)
+	}
+	if !strings.Contains(out.String(), `"session_id":""`) {
+		t.Fatalf("a: session_id must be present when empty: %s", out.String())
+	}
+	// (b) a draft
+	f = onePaneFake()
+	f.Replies["capture-pane -p -t \"%5\""] = screenDraft
+	d, out = suspendFixture(t, f, true)
+	d.JSON = true
+	done, failed, err = RunSuspendPane(ctx, d, "%5")
+	if err != nil || done != 0 || failed != 1 {
+		t.Fatalf("b: done=%d failed=%d err=%v", done, failed, err)
+	}
+	rs = decodeResults(t, out.String())
+	if len(rs) != 1 || rs[0].Result != "failed" || !strings.Contains(rs[0].Reason, "input box not empty") || rs[0].SessionID != suspendSID || rs[0].Target != "default:1 %5" {
+		t.Fatalf("b: %+v", rs)
+	}
+	// (c) a good pane
+	f = onePaneFake()
+	d, out = suspendFixture(t, f, true)
+	d.JSON = true
+	if done, failed, err = RunSuspendPane(ctx, d, "%5"); err != nil || done != 1 || failed != 0 {
+		t.Fatalf("c: done=%d failed=%d err=%v", done, failed, err)
+	}
+	rs = decodeResults(t, out.String())
+	if len(rs) != 1 || rs[0].Result != "suspended" || rs[0].SessionID != suspendSID {
+		t.Fatalf("c: %+v", rs)
+	}
+	if strings.Contains(out.String(), "suspended 1") {
+		t.Fatalf("no text lines in JSON mode: %s", out.String())
+	}
+}
+
+func TestSuspendPaneAlreadySuspended(t *testing.T) {
+	f := onePaneFake()
+	d, out := suspendFixture(t, f, true)
+	d.JSON = true
+	if _, failed, err := RunSuspendPane(context.Background(), d, "%7"); err != nil || failed != 0 {
+		t.Fatalf("failed=%d err=%v", failed, err)
+	}
+	rs := decodeResults(t, out.String())
+	if len(rs) != 1 || rs[0].Result != "skipped" || rs[0].Reason != "already suspended" || rs[0].SessionID != "cccccccc-dddd-eeee-ffff-000000000000" {
+		t.Fatalf("%+v", rs)
+	}
+}
+
+func TestSuspendJSONDryRunAndWindow(t *testing.T) {
+	f := onePaneFake()
+	d, out := suspendFixture(t, f, true)
+	d.JSON, d.DryRun = true, true
+	done, _, err := RunSuspend(context.Background(), d, "default", "1", false)
+	if err != nil || done != 2 {
+		t.Fatalf("done=%d err=%v", done, err)
+	}
+	rs := decodeResults(t, out.String())
+	if len(rs) != 2 || rs[0].Result != "would suspend" || rs[1].Result != "would suspend" {
+		t.Fatalf("%+v", rs)
+	}
+}
+
+func TestSuspendJSONEmptyIsArray(t *testing.T) {
+	f := suspendFake()
+	f.Replies["list-panes -t \"=default:1\" -F \"#{pane_id}\t#{pane_pid}\""] = []string{"%1\t300"}
+	d, out := suspendFixture(t, f, true)
+	d.JSON = true
+	if _, _, err := RunSuspend(context.Background(), d, "default", "1", false); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "[]\n" {
+		t.Fatalf("got %q", out.String())
 	}
 }

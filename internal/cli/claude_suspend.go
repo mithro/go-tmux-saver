@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mithro/go-tmux-saver/internal/claudeargs"
 	"github.com/mithro/go-tmux-saver/internal/config"
 	"github.com/mithro/go-tmux-saver/internal/procs"
 	"github.com/mithro/go-tmux-saver/internal/restore"
@@ -44,6 +46,76 @@ type SuspendDeps struct {
 	Now         func() time.Time
 	// DryRun reports what would be suspended without touching any pane.
 	DryRun bool
+	// JSON prints one JSON array of SuspendResult to Out (and no text
+	// lines) when the run ends: claude-profile's monitor parses it.
+	JSON bool
+	// Restart types claude-resume --now, so the session starts again
+	// without waiting for Enter.
+	Restart bool
+}
+
+// SuspendResult is one Claude pane considered by claude-suspend; with --json
+// the keys are an interface other tools read. SessionID is "" (but present)
+// when the pane has no Claude, Reason is left out when empty.
+type SuspendResult struct {
+	Pane      string `json:"pane"`
+	Target    string `json:"target,omitempty"`
+	SessionID string `json:"session_id"`
+	Result    string `json:"result"` // suspended, skipped, failed or would suspend
+	Reason    string `json:"reason,omitempty"`
+}
+
+// reporter prints each result as a text line as it happens (unless the run
+// is --json) and keeps them all for the JSON array and the counts.
+type reporter struct {
+	d  SuspendDeps
+	rs []SuspendResult
+}
+
+func (r *reporter) add(res SuspendResult) {
+	r.rs = append(r.rs, res)
+	if r.d.JSON {
+		return
+	}
+	sid := ""
+	if res.SessionID != "" {
+		sid = " (" + res.SessionID[:8] + "…)"
+	}
+	switch res.Result {
+	case "suspended":
+		fmt.Fprintf(r.d.Out, "suspended %s%s\n", res.Target, sid)
+	case "would suspend":
+		fmt.Fprintf(r.d.Out, "would suspend %s%s %s\n", res.Target, sid, res.Reason)
+	case "skipped":
+		fmt.Fprintf(r.d.Out, "skip %s%s: %s\n", res.Target, sid, res.Reason)
+	default:
+		fmt.Fprintf(r.d.Out, "error: %s: %s\n", res.Target, res.Reason)
+	}
+}
+
+// finish writes the JSON array (never null) when asked, and returns how
+// many panes were suspended (or would be) and how many failed.
+func (r *reporter) finish() (done, failed int, err error) {
+	for _, res := range r.rs {
+		switch res.Result {
+		case "suspended", "would suspend":
+			done++
+		case "failed":
+			failed++
+		}
+	}
+	if r.d.JSON {
+		rs := r.rs
+		if rs == nil {
+			rs = []SuspendResult{}
+		}
+		b, err := json.Marshal(rs)
+		if err != nil {
+			return done, failed, err
+		}
+		fmt.Fprintf(r.d.Out, "%s\n", b)
+	}
+	return done, failed, nil
 }
 
 // lastTurn is when session sid last had a user or assistant entry in its
@@ -94,21 +166,23 @@ func shellArgQuote(argv []string) string {
 	return strings.Join(parts, " ")
 }
 
-// claudeInPane resolves the pane's Claude session and the claude PROCESS
-// pid inside its subtree, or ok=false when the pane isn't running Claude.
-func claudeInPane(tb *procs.Table, reg procs.ClaudeRegistry, allowlist []string, panePID int) (sid string, claudePID int, ok bool) {
+// claudeInPane resolves the pane's Claude session and its claude PROCESS
+// inside the pane's subtree, or ok=false when the pane isn't running Claude.
+// sid is also set when the pane resolves as Claude without a live process
+// (the placeholder: claude-resume or --resume on a command line).
+func claudeInPane(tb *procs.Table, reg procs.ClaudeRegistry, allowlist []string, panePID int) (proc procs.Proc, sid string, ok bool) {
 	r := procs.Resolve(tb, reg, panePID, allowlist)
 	if r.Kind != "claude" || r.ClaudeSession == "" {
-		return "", 0, false
+		return procs.Proc{}, "", false
 	}
 	for _, pid := range tb.Subtree(panePID) {
 		if p, ok := tb.Get(pid); ok && p.Comm == "claude" {
-			return r.ClaudeSession, pid, true
+			return p, r.ClaudeSession, true
 		}
 	}
 	// Resolved via a placeholder cmdline (claude-resume/--resume) rather
 	// than a live claude process — nothing to suspend.
-	return "", 0, false
+	return procs.Proc{}, r.ClaudeSession, false
 }
 
 // isInputRule reports whether a screen line is one of the horizontal rules
@@ -163,7 +237,8 @@ func checkPrompt(ctx context.Context, t tmuxctl.Transport, paneID string) error 
 // suspendPane parks one pane's running Claude behind the placeholder:
 // capture scrollback → type /exit → confirm the claude process is gone →
 // type the placeholder with the capture as --saved-output.
-func suspendPane(ctx context.Context, d SuspendDeps, target, paneID string, sid string, claudePID int) error {
+func suspendPane(ctx context.Context, d SuspendDeps, paneID string, sid string, claude procs.Proc) error {
+	claudePID := claude.PID
 	capture, err := d.T.Run(ctx, fmt.Sprintf("capture-pane -epJ -S - -t %s", tmuxctl.Quote(paneID)))
 	if err != nil {
 		return fmt.Errorf("capture-pane: %w", err)
@@ -206,11 +281,20 @@ func suspendPane(ctx context.Context, d SuspendDeps, target, paneID string, sid 
 
 	// Leading space: keep the placeholder invocation out of shell history,
 	// like the restore replay does.
-	cmd := " " + shellArgQuote([]string{d.Exe, "claude-resume", sid, "--saved-output", file})
+	// The session's own flags follow "--" (always written, so an empty list
+	// is visible); --now only with --restart.
+	argv := []string{d.Exe, "claude-resume", sid, "--saved-output", file}
+	if d.Restart {
+		argv = append(argv, "--now")
+	}
+	argv = append(argv, "--")
+	if len(claude.Cmdline) > 0 {
+		argv = append(argv, claudeargs.Replay(claude.Cmdline[1:])...)
+	}
+	cmd := " " + shellArgQuote(argv)
 	if _, err := d.T.Run(ctx, fmt.Sprintf("send-keys -t %s %s Enter", tmuxctl.Quote(paneID), tmuxctl.Quote(cmd))); err != nil {
 		return fmt.Errorf("type placeholder: %w", err)
 	}
-	fmt.Fprintf(d.Out, "suspended %s (%s…)\n", target, sid[:8])
 	return nil
 }
 
@@ -255,51 +339,92 @@ func resolveWindow(ctx context.Context, t tmuxctl.Transport, sess, winArg string
 	return idxs, nil
 }
 
-// suspendWindow suspends every Claude pane in one window; returns how many
-// panes were suspended and how many failed.
-func suspendWindow(ctx context.Context, d SuspendDeps, tb *procs.Table, sess string, winIdx int) (done, failed int) {
+// suspendOne runs the per-pane path: idle filter, prompt guard, then the
+// suspend (or its dry run). ok=false means nothing is to be reported: the
+// pane runs no Claude and the caller did not name it. explicit is true for
+// --pane, which reports a pane that has no Claude (or is already parked).
+func suspendOne(ctx context.Context, d SuspendDeps, tb *procs.Table, sess string, winIdx int, paneID string, panePID int, explicit bool) (SuspendResult, bool) {
+	target := fmt.Sprintf("%s:%d %s", sess, winIdx, paneID)
+	res := SuspendResult{Pane: paneID, Target: target}
+	proc, sid, ok := claudeInPane(tb, d.Reg, d.Allowlist, panePID)
+	res.SessionID = sid
+	if !ok {
+		if !explicit {
+			return res, false
+		}
+		res.Result, res.Reason = "skipped", "no Claude in the pane"
+		if sid != "" {
+			res.Reason = "already suspended"
+		}
+		return res, true
+	}
+	// Idle filter first: an active session is often mid-turn, and that
+	// is a skip, not a prompt-guard failure.
+	pass, note := idleGate(d, sid)
+	if !pass {
+		res.Result, res.Reason = "skipped", note
+		return res, true
+	}
+	// The prompt guard only reads the screen, so a dry run reports the
+	// panes a real run would refuse.
+	if err := checkPrompt(ctx, d.T, paneID); err != nil {
+		res.Result, res.Reason = "failed", err.Error()
+		return res, true
+	}
+	if d.DryRun {
+		res.Result, res.Reason = "would suspend", note
+		return res, true
+	}
+	if err := suspendPane(ctx, d, paneID, sid, proc); err != nil {
+		res.Result, res.Reason = "failed", err.Error()
+		return res, true
+	}
+	res.Result = "suspended"
+	return res, true
+}
+
+// suspendWindow suspends every Claude pane in one window.
+func suspendWindow(ctx context.Context, d SuspendDeps, rep *reporter, tb *procs.Table, sess string, winIdx int) {
 	panes, err := windowPanes(ctx, d.T, sess, winIdx)
 	if err != nil {
-		fmt.Fprintf(d.Out, "error: %s:%d: %v\n", sess, winIdx, err)
-		return 0, 1
+		rep.add(SuspendResult{Target: fmt.Sprintf("%s:%d", sess, winIdx), Result: "failed", Reason: err.Error()})
+		return
 	}
 	for _, p := range panes {
 		panePID, err := strconv.Atoi(p[1])
 		if err != nil {
 			continue
 		}
-		sid, claudePID, ok := claudeInPane(tb, d.Reg, d.Allowlist, panePID)
-		if !ok {
-			continue
+		if res, ok := suspendOne(ctx, d, tb, sess, winIdx, p[0], panePID, false); ok {
+			rep.add(res)
 		}
-		target := fmt.Sprintf("%s:%d %s", sess, winIdx, p[0])
-		// Idle filter first: an active session is often mid-turn, and that
-		// is a skip, not a prompt-guard failure.
-		pass, note := idleGate(d, sid)
-		if !pass {
-			fmt.Fprintf(d.Out, "skip %s (%s…): %s\n", target, sid[:8], note)
-			continue
-		}
-		// The prompt guard only reads the screen, so a dry run reports the
-		// panes a real run would refuse.
-		if err := checkPrompt(ctx, d.T, p[0]); err != nil {
-			fmt.Fprintf(d.Out, "error: %s: %v\n", target, err)
-			failed++
-			continue
-		}
-		if d.DryRun {
-			fmt.Fprintf(d.Out, "would suspend %s (%s…) %s\n", target, sid[:8], note)
-			done++
-			continue
-		}
-		if err := suspendPane(ctx, d, target, p[0], sid, claudePID); err != nil {
-			fmt.Fprintf(d.Out, "error: %s: %v\n", target, err)
-			failed++
-			continue
-		}
-		done++
 	}
-	return done, failed
+}
+
+// RunSuspendPane suspends the one pane paneID (e.g. "%5"), wherever it is.
+// Unlike the window forms it reports a pane that has no Claude.
+func RunSuspendPane(ctx context.Context, d SuspendDeps, paneID string) (done, failed int, err error) {
+	tb, err := d.Scan()
+	if err != nil {
+		return 0, 0, err
+	}
+	lines, err := d.T.Run(ctx, fmt.Sprintf("display-message -p -t %s \"#{session_name}\t#{window_index}\t#{pane_pid}\"", tmuxctl.Quote(paneID)))
+	if err != nil || len(lines) == 0 {
+		return 0, 0, fmt.Errorf("pane %s: %v", paneID, err)
+	}
+	f := strings.Split(lines[0], "\t")
+	if len(f) != 3 {
+		return 0, 0, fmt.Errorf("pane %s: unexpected display-message output %q", paneID, lines[0])
+	}
+	winIdx, err1 := strconv.Atoi(f[1])
+	panePID, err2 := strconv.Atoi(f[2])
+	if err1 != nil || err2 != nil {
+		return 0, 0, fmt.Errorf("pane %s: unexpected display-message output %q", paneID, lines[0])
+	}
+	rep := &reporter{d: d}
+	res, _ := suspendOne(ctx, d, tb, f[0], winIdx, paneID, panePID, true)
+	rep.add(res)
+	return rep.finish()
 }
 
 // RunSuspend executes claude-suspend: one window (by [session +] index or
@@ -309,6 +434,7 @@ func RunSuspend(ctx context.Context, d SuspendDeps, sessArg, winArg string, all 
 	if err != nil {
 		return 0, 0, err
 	}
+	rep := &reporter{d: d}
 	if all {
 		live, err := restore.QueryLive(ctx, d.T)
 		if err != nil {
@@ -316,21 +442,19 @@ func RunSuspend(ctx context.Context, d SuspendDeps, sessArg, winArg string, all 
 		}
 		for sess, wins := range live.Sessions {
 			for _, w := range wins {
-				dn, fl := suspendWindow(ctx, d, tb, sess, w.Index)
-				done, failed = done+dn, failed+fl
+				suspendWindow(ctx, d, rep, tb, sess, w.Index)
 			}
 		}
-		return done, failed, nil
+		return rep.finish()
 	}
 	idxs, err := resolveWindow(ctx, d.T, sessArg, winArg)
 	if err != nil {
 		return 0, 0, err
 	}
 	for _, idx := range idxs {
-		dn, fl := suspendWindow(ctx, d, tb, sessArg, idx)
-		done, failed = done+dn, failed+fl
+		suspendWindow(ctx, d, rep, tb, sessArg, idx)
 	}
-	return done, failed, nil
+	return rep.finish()
 }
 
 // currentSession names the tmux session hosting this process's pane
@@ -354,6 +478,9 @@ func init() {
 		exitTimeout := fs.Duration("exit-timeout", 30*time.Second, "how long to wait for Claude to exit after /exit")
 		idleFor := fs.Duration("idle-for", 0, "only suspend sessions whose last user/assistant turn is at least this old (e.g. 48h)")
 		dryRun := fs.Bool("dry-run", false, "list the Claude panes that would be suspended; touch nothing")
+		pane := fs.String("pane", "", "suspend only this tmux pane (e.g. %5), wherever it is")
+		asJSON := fs.Bool("json", false, "print one JSON array of results (pane, target, session_id, result, reason) instead of text")
+		restart := fs.Bool("restart", false, "type claude-resume --now, so the session starts again at once")
 		socket := fs.String("socket", "", "override config socket")
 		dataDir := fs.String("data-dir", "", "override config data dir")
 		cfgPath := fs.String("config", config.Path(), "config file")
@@ -362,8 +489,14 @@ func init() {
 			return 2
 		}
 		pos := fs.Args()
-		if !*all && len(pos) == 0 || len(pos) > 2 {
-			fmt.Fprintln(stderr, "usage: claude-suspend [--idle-for D] [--dry-run] ([<session>] <window> | --all)")
+		const usage = "usage: claude-suspend [--idle-for D] [--dry-run] [--json] [--restart] ([<session>] <window> | --all | --pane %N)"
+		if *pane != "" {
+			if !strings.HasPrefix(*pane, "%") || *all || len(pos) > 0 {
+				fmt.Fprintln(stderr, usage)
+				return 2
+			}
+		} else if !*all && len(pos) == 0 || len(pos) > 2 {
+			fmt.Fprintln(stderr, usage)
 			return 2
 		}
 
@@ -385,7 +518,7 @@ func init() {
 		switch len(pos) {
 		case 1:
 			winArg = pos[0]
-			if !*all {
+			if !*all && *pane == "" {
 				if sessArg, err = currentSession(ctx, tr); err != nil {
 					fmt.Fprintln(stderr, "claude-suspend:", err)
 					return 2
@@ -408,18 +541,25 @@ func init() {
 			SavedDir: filepath.Join(store.Dir, "suspend"),
 			Out:      stdout, Sleep: time.Sleep, ExitTimeout: *exitTimeout,
 			IdleFor: *idleFor, ProjectsDir: filepath.Join(home, ".claude", "projects"),
-			Now: time.Now, DryRun: *dryRun,
+			Now: time.Now, DryRun: *dryRun, JSON: *asJSON, Restart: *restart,
 		}
-		done, failed, err := RunSuspend(ctx, d, sessArg, winArg, *all)
+		var done, failed int
+		if *pane != "" {
+			done, failed, err = RunSuspendPane(ctx, d, *pane)
+		} else {
+			done, failed, err = RunSuspend(ctx, d, sessArg, winArg, *all)
+		}
 		if err != nil {
 			fmt.Fprintln(stderr, "claude-suspend:", err)
 			return 1
 		}
-		verb := "suspended"
-		if *dryRun {
-			verb = "would suspend"
+		if !*asJSON {
+			verb := "suspended"
+			if *dryRun {
+				verb = "would suspend"
+			}
+			fmt.Fprintf(stdout, "%s %d, failed %d\n", verb, done, failed)
 		}
-		fmt.Fprintf(stdout, "%s %d, failed %d\n", verb, done, failed)
 		if failed > 0 {
 			return 1
 		}

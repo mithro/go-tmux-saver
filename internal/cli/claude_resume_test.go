@@ -162,3 +162,28 @@ func TestClaudeResumeSavedOutputFromStore(t *testing.T) {
 		t.Fatalf("--no-saved must suppress the saved output:\n%s", out.String())
 	}
 }
+
+// TestClaudeResumeAcceptsNow: claude-suspend --restart types
+// `claude-resume <sid> --saved-output f --now -- <flags>`; the placeholder
+// must not reject --now (it has no effect yet).
+func TestClaudeResumeAcceptsNow(t *testing.T) {
+	var got []string
+	execveFn = func(path string, argv []string, env []string) error {
+		got = argv
+		return nil
+	}
+	lookPathFn = func(name string) (string, error) { return "/stub/" + name, nil }
+	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
+
+	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	var out, errb bytes.Buffer
+	if code := Run([]string{"claude-resume", sid, "--now", "--", "--model", "x"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d; stderr=%q", code, errb.String())
+	}
+	if strings.Contains(errb.String(), "flag provided but not defined") {
+		t.Fatalf("stderr = %q", errb.String())
+	}
+	if len(got) == 0 || got[0] != "claude" {
+		t.Fatalf("exec argv = %q", got)
+	}
+}
