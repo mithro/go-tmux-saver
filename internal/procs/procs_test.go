@@ -34,7 +34,7 @@ func TestEmbeddedParenInComm(t *testing.T) {
 }
 
 func TestClaudeRegistry(t *testing.T) {
-	reg := ClaudeRegistry{Dir: "testdata/sessions"}
+	reg := ClaudeRegistry{Home: "testdata/home"}
 	tb, _ := Scan("testdata/proc")
 	p, _ := tb.Get(101)
 	sid, ok := reg.SessionFor(p)
@@ -51,7 +51,7 @@ func TestClaudeRegistry(t *testing.T) {
 }
 
 func TestNumericProcStart(t *testing.T) {
-	reg := ClaudeRegistry{Dir: "testdata/sessions"}
+	reg := ClaudeRegistry{Home: "testdata/home"}
 	tb, _ := Scan("testdata/proc")
 	p, _ := tb.Get(200)
 	sid, ok := reg.SessionFor(p)
@@ -66,7 +66,7 @@ func TestNumericProcStart(t *testing.T) {
 }
 
 func TestWrongTypedProcStart(t *testing.T) {
-	reg := ClaudeRegistry{Dir: "testdata/sessions"}
+	reg := ClaudeRegistry{Home: "testdata/home"}
 	tb, _ := Scan("testdata/proc")
 	p, _ := tb.Get(102)
 	// ProcStart is JSON boolean (true), should fail closed

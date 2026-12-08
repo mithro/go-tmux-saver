@@ -18,8 +18,10 @@ For every pane, the collector walks the pane's `/proc` process subtree and
 classifies it (`internal/procs.Resolve`):
 
 1. **Registry match** — a process with comm `claude` whose pid has an entry
-   in `~/.claude/sessions/<pid>.json` (written by Claude Code itself) gives
-   the session id directly. The entry's `procStart` is validated against
+   in `<CLAUDE_CONFIG_DIR or ~/.claude>/sessions/<pid>.json` (written by
+   Claude Code itself) gives the session id directly. The variable is read
+   from `/proc/<pid>/environ` of `claude` processes only. The entry's
+   `procStart` is validated against
    the live process start time, so a recycled pid or stale file never
    attaches the wrong conversation.
 2. **Command-line fallback** — any process in the subtree whose cmdline
@@ -45,8 +47,9 @@ pane held and waits:
 
 ![restored Claude pane — go-tmux-saver claude-resume](images/claude-resume-banner.svg)
 
-- The banner is read from the session's transcript under
-  `~/.claude/projects/`: project directory (`~`-shortened), git branch, a
+- The banner is read from the session's transcript, found in the `projects/`
+  directory of `~/.claude` or of any `~/.claude-*` config directory (each
+  Claude profile has its own): project directory (`~`-shortened), git branch, a
   one-line label (title > rolling summary > first user prompt), worktree
   and last-active time when present.
 - Above the banner it reprints the pane's **saved console output** — an
@@ -54,7 +57,9 @@ pane held and waits:
   else the pane's scrollback looked up in the store's last snapshot by
   session id (`--saved-lines` tail, default 100). On a full restore the
   scrollback replay already did this, so the planner passes `--no-saved`.
-- **Enter** resumes: the placeholder `exec`s `claude --resume <id>` *from
+- **Enter** resumes (or nothing to press with `--now`, which claude-suspend
+  `--restart` types: the banner and the "resuming" line still print, only
+  the wait is skipped): the placeholder `exec`s `claude --resume <id>` *from
   the session's original launch directory*. `claude --resume` is
   project-scoped by the current directory's munged name, so the chdir is
   what makes resume work regardless of where the pane was recreated — and
@@ -62,6 +67,16 @@ pane held and waits:
   worktree directories, side-by-side worktrees, and munge near-collisions;
   the transcript's own launch cwd always wins). A deleted launch directory
   skips the chdir and still attempts the resume.
+- **Which Claude starts.** With `claude-profile` on `PATH` the placeholder
+  runs `claude-profile run -- --resume <id> …`: claude-profile finds the
+  profile that owns the session and starts it in that profile's own systemd
+  scope. Without it, `claude --resume <id> …` runs directly, with
+  `CLAUDE_CONFIG_DIR` set to the config directory that holds the transcript
+  unless that is `~/.claude`.
+- **The session's flags.** Arguments after `--`
+  (`claude-resume <id> --saved-output f --now -- --model opus`) are the
+  flags the session was started with, which claude-suspend replays; they
+  follow `--resume <id>` when Claude starts.
 - **Ctrl-C** leaves a plain shell in the pane.
 - A missing or unrecognised session id falls back to plain `claude` (the
   resume picker); a non-tty stdin announces and resumes without blocking.
@@ -90,8 +105,29 @@ For each Claude pane in the target window it:
    bounded by `--exit-timeout` (default 30 s). On timeout the pane is
    reported and left running — never force-killed, and the placeholder is
    never typed into a live session,
-5. types ` claude-resume <session-id> --saved-output <capture>` into the
-   now-shell pane.
+5. types ` claude-resume <session-id> --saved-output <capture> -- <flags>`
+   into the now-shell pane. The `--` is always written, so an empty flag
+   list is visible; with `--restart` a `--now` comes before it.
+
+### The session's flags are kept
+
+The Claude process's command line is read from `/proc` and the flags it was
+started with (`--model`, `--add-dir`, `--dangerously-skip-permissions`, ...)
+follow the `--`, so the resumed session starts with them again. Not replayed:
+
+- **the prompt**: positional arguments (and everything after a literal `--`),
+- **options that select a session**: `--resume`/`-r`, `--continue`/`-c`,
+  `--session-id`, `--from-pr`, `--teleport`, `--cloud`, `--fork-session`
+  (the placeholder adds its own `--resume`); a short one written with its
+  value attached or combined (`-r<id>`, `-wfoo`, `-pc`) goes whole,
+- **options that start something new**: `--environment <id>` (a new cloud
+  session) and `--file <specs...>` (downloads files at startup),
+- **options that change where or how it runs**: `--worktree`/`-w`, `--tmux`,
+  `--bg`/`--background`, `--desktop`, and the non-interactive `--print`/`-p`
+  (plus `--version` and `--help`).
+
+Options this build does not know are kept as they are. The rules live in
+`internal/claudeargs`.
 
 Target forms:
 
@@ -100,9 +136,43 @@ claude-suspend 5            # window 5 of the session group you're in ($TMUX_PAN
 claude-suspend rcfiles      # window by name, same session group
 claude-suspend default 5    # explicit session group + window
 claude-suspend --all        # every Claude session on the whole server
+claude-suspend --pane %5    # exactly one pane, wherever it is
 ```
 
-Panes not running Claude are skipped silently; a pane already at the
+With `--pane` a pane that runs no Claude is reported rather than skipped
+silently (`no Claude in the pane`), and so is one already at the placeholder
+(`already suspended`). `--pane` takes no window argument and no `--all`
+(usage error, exit 2).
+
+### Output for other tools: `--json`, `--restart`
+
+`--json` (with any target form, and with `--dry-run`) prints one JSON array
+instead of the text lines and the summary, followed by a newline; `[]` when
+no pane was considered. One object per Claude pane considered:
+
+```json
+{"pane":"%5","target":"main:4 %5","session_id":"<uuid>","result":"suspended","reason":"..."}
+```
+
+`result` is `suspended`, `skipped`, `failed` or `would suspend` (a dry run);
+`reason` is left out when empty; `session_id` is `""` when the pane has no
+Claude; `pane` is `""` for a window that could not be listed or resolved.
+
+A run that fails early, once it is running (the process table cannot be
+scanned, the pane given to `--pane` no longer exists, the live tmux windows
+cannot be listed, a window argument matches nothing), still prints one array
+holding a single `failed` object whose `reason` is the error, and exits 1.
+Its `target` is `""` for `--pane`, `--all` for `--all`, and the window
+argument (`<session>:<window>`) otherwise. A failure before that point
+(config, transport, the claude-suspend binary, `TMUX_PANE` unset, a usage
+error) prints text on stderr and no array. The exit status is as without
+`--json`: 1 when any pane failed.
+
+`--restart` makes the typed placeholder carry `--now`, which asks
+`claude-resume` to start the session at once instead of waiting for Enter.
+
+Panes not running Claude are skipped silently (window and `--all` forms;
+`--pane` reports it); a pane already at the
 placeholder resolves as Claude but has no live process, so it is skipped
 too (suspend is idempotent).
 
@@ -157,5 +227,8 @@ drift.
 
 Snapshots store the session **id**, the pane's terminal scrollback (as any
 pane's is, honouring `contents.enabled`), and nothing from the transcript.
-The transcript under `~/.claude/projects/` is only *read*, at
-placeholder-display time, on the machine it already lives on.
+The transcript under `projects/` of `~/.claude` or any `~/.claude-*` config
+directory is only *read*, at placeholder-display time, on the machine it
+already lives on; so are the `sessions/` registries of those directories at
+save time. `/proc/<pid>/environ` is read for `claude` processes only, and
+only for the one variable `CLAUDE_CONFIG_DIR`.

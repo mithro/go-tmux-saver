@@ -320,7 +320,7 @@ func init() {
 
 		d := SaveDeps{
 			T: tr, Store: store, Procs: tb,
-			Reg:      procs.ClaudeRegistry{Dir: filepath.Join(home, ".claude", "sessions")},
+			Reg:      procs.ClaudeRegistry{Home: home},
 			Cfg:      cfg,
 			Host:     host,
 			Clients:  clients,

@@ -35,7 +35,7 @@ func deps(t *testing.T, f *tmuxctl.Fake) SaveDeps {
 	tb, _ := procs.Scan("../procs/testdata/proc")
 	cfg := config.Default()
 	cfg.Guard.MinPanes = 2
-	return SaveDeps{T: f, Store: st, Procs: tb, Reg: procs.ClaudeRegistry{Dir: "../procs/testdata/sessions"}, Cfg: cfg, Host: "h", Display: func(string) {}}
+	return SaveDeps{T: f, Store: st, Procs: tb, Reg: procs.ClaudeRegistry{Home: "../procs/testdata/home"}, Cfg: cfg, Host: "h", Display: func(string) {}}
 }
 
 func TestSaveOutcomes(t *testing.T) {

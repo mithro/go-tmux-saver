@@ -107,8 +107,10 @@ split. Off by default; normal output is unchanged.
   **`claude-resume`** placeholder into each such pane (project, branch and
   a one-line summary above an Enter-to-resume prompt — no stampede of N
   relaunched Claudes), and **`claude-suspend`** parks a *running* session
-  behind that same placeholder on demand (`/exit`, confirm, re-type) —
-  or, with `--all --idle-for 48h`, every session idle that long.
+  behind that same placeholder on demand (`/exit`, confirm, re-type, keeping
+  the session's flags) — or, with `--all --idle-for 48h`, every session idle
+  that long. `claude-suspend --pane %5 [--json] [--restart]` handles one pane
+  and reports in JSON for other tools.
   `setup` manages `~/bin/claude-resume` as a symlink to the binary so the
   historical name keeps working with no external script. Full details,
   target forms, the symlink's strict replace-only-known rules, worktree

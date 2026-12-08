@@ -6,15 +6,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"unsafe"
 
 	"github.com/mithro/go-tmux-saver/internal/config"
+	"github.com/mithro/go-tmux-saver/internal/procs"
 	"github.com/mithro/go-tmux-saver/internal/resume"
 	"github.com/mithro/go-tmux-saver/internal/snapshot"
 )
@@ -89,12 +91,34 @@ func savedFromStore(store *snapshot.Store, sid string) []byte {
 	return nil
 }
 
+// envWith returns env with each of set applied (an existing NAME= entry is
+// replaced rather than followed by a duplicate) and each name in unset
+// removed.
+func envWith(env []string, set map[string]string, unset []string) []string {
+	if len(set) == 0 && len(unset) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env)+len(set))
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if _, replaced := set[name]; replaced || slices.Contains(unset, name) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, name := range slices.Sorted(maps.Keys(set)) {
+		out = append(out, name+"="+set[name])
+	}
+	return out
+}
+
 func init() {
 	register(command{"claude-resume", "confirm, then resume a specific Claude session (the placeholder a restore types into Claude panes)", func(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("claude-resume", flag.ContinueOnError)
 		savedFile := fs.String("saved-output", "", "print this file's content above the banner (claude-suspend's pane capture)")
 		noSaved := fs.Bool("no-saved", false, "print no saved console output above the banner")
 		savedLines := fs.Int("saved-lines", 100, "how many trailing lines of store-looked-up scrollback to print (0 = all; --saved-output files always print whole)")
+		now := fs.Bool("now", false, "resume without waiting for Enter (claude-suspend --restart types it)")
 		socket := fs.String("socket", "", "override config socket (unused; accepted for uniformity)")
 		dataDir := fs.String("data-dir", "", "override config data dir (for the saved-output store lookup)")
 		cfgPath := fs.String("config", config.Path(), "config file")
@@ -103,23 +127,27 @@ func init() {
 		// (`claude-resume <sid> --saved-output f`) — generated command lines
 		// use that order so /proc re-detection keeps matching
 		// `claude-resume <uuid>` — or flags may come first.
+		// Arguments after `--` are the session's own flags (claude-suspend
+		// replays them): they follow `--resume <sid>` when Claude starts.
+		// The two forms are parsed alike: the first argument that is not a
+		// flag is the id, and what follows it is parsed again with the same
+		// flag set, so a claude-resume flag after the id is claude-resume's
+		// and only what follows `--` is the session's.
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
 		sid := ""
-		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-			sid = args[0]
-			if err := fs.Parse(args[1:]); err != nil {
+		var extra []string
+		if fs.NArg() > 0 {
+			sid = fs.Arg(0)
+			if err := fs.Parse(fs.Args()[1:]); err != nil {
 				return 2
 			}
-		} else {
-			if err := fs.Parse(args); err != nil {
-				return 2
-			}
-			if fs.NArg() > 0 {
-				sid = fs.Arg(0)
-			}
+			extra = fs.Args()
 		}
 
 		home, _ := os.UserHomeDir()
-		projects := filepath.Join(home, ".claude", "projects")
+		configDirs := procs.ConfigDirs(home)
 
 		// Issue #15: reproduce the pane's last console state above the
 		// banner. An explicit capture file wins; else best-effort store
@@ -139,8 +167,12 @@ func init() {
 			}
 		}
 
-		d := resume.Decide(stdout, home, projects, sid,
-			isTTY(os.Stdout), isTTY(os.Stdin),
+		// claude-profile, when installed, runs the session in the scope of
+		// the profile that owns it.
+		_, profileErr := lookPathFn("claude-profile")
+		haveProfile := profileErr == nil
+		d := resume.Decide(stdout, home, configDirs, sid, extra, haveProfile,
+			isTTY(os.Stdout), isTTY(os.Stdin), *now,
 			func() (string, error) { return readLineInterruptible(os.Stdin) })
 		if d.Skip {
 			return 0
@@ -152,10 +184,10 @@ func init() {
 		}
 		path, err := lookPathFn(d.Argv[0])
 		if err != nil {
-			fmt.Fprintln(stderr, "claude-resume: `claude` not found on PATH")
+			fmt.Fprintf(stderr, "claude-resume: `%s` not found on PATH\n", d.Argv[0])
 			return 127
 		}
-		if err := execveFn(path, d.Argv, os.Environ()); err != nil {
+		if err := execveFn(path, d.Argv, envWith(os.Environ(), d.Env, d.Unset)); err != nil {
 			fmt.Fprintln(stderr, "claude-resume: exec:", err)
 			return 127
 		}

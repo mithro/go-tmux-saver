@@ -15,6 +15,10 @@ type Proc struct {
 	Comm      string
 	Cmdline   []string
 	StartTime string // /proc/<pid>/stat field 22, opaque string
+	// ConfigDir is the CLAUDE_CONFIG_DIR of a process whose comm is claude, "" when
+	// unset, empty, unreadable or not Claude. Only Claude processes have their
+	// environ read: it is the one place a profile's directory is recorded.
+	ConfigDir string
 }
 
 type Table struct {
@@ -46,6 +50,9 @@ func Scan(procRoot string) (*Table, error) {
 			for _, part := range bytes.Split(bytes.TrimRight(cl, "\x00"), []byte{0}) {
 				p.Cmdline = append(p.Cmdline, string(part))
 			}
+		}
+		if p.Comm == "claude" {
+			p.ConfigDir = readConfigDir(filepath.Join(procRoot, e.Name(), "environ"))
 		}
 		t.byPID[pid] = p
 		t.children[p.PPID] = append(t.children[p.PPID], pid)
@@ -83,4 +90,19 @@ func (t *Table) Subtree(pid int) []int {
 		out = append(out, kids...)
 	}
 	return out
+}
+
+// readConfigDir returns CLAUDE_CONFIG_DIR from a /proc/<pid>/environ file
+// (NUL-separated KEY=VALUE), or "" when absent, empty or unreadable.
+func readConfigDir(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	for _, kv := range bytes.Split(data, []byte{0}) {
+		if v, ok := bytes.CutPrefix(kv, []byte("CLAUDE_CONFIG_DIR=")); ok {
+			return string(v)
+		}
+	}
+	return ""
 }
