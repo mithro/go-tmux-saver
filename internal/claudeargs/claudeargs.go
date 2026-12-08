@@ -23,12 +23,21 @@ var dropWithValue = set("--session-id")
 // dropOptional are session-selecting flags with an optional value ("[value]"
 // in the help): the next argument is theirs only when it does not start
 // with "-". Removed together with that value.
-var dropOptional = set("--resume", "-r", "--from-pr", "--teleport", "--cloud")
+//
+// --worktree/-w is here for another reason: the resumed session starts in the
+// session's own directory, and replaying it would make or enter a worktree a
+// second time.
+var dropOptional = set("--resume", "-r", "--from-pr", "--teleport", "--cloud",
+	"--worktree", "-w")
 
 // dropAlone are flags removed on their own: they pick a session, change the
-// mode to non-interactive, or print something and exit.
+// mode to non-interactive, or print something and exit. --tmux, --bg and
+// --desktop are here because they change where or how the session runs: the
+// placeholder resumes it in the pane it was suspended from, so none of them
+// may be replayed.
 var dropAlone = set("--continue", "-c", "--fork-session", "--print", "-p",
-	"--version", "-v", "--help", "-h")
+	"--version", "-v", "--help", "-h", "--tmux", "--bg", "--background",
+	"--desktop")
 
 // keepWithValue are flags kept with the one value after them ("<value>").
 var keepWithValue = set("--agent", "--agents", "--append-system-prompt",
@@ -43,7 +52,7 @@ var keepWithValue = set("--agent", "--agents", "--append-system-prompt",
 // keepOptional are flags kept with an optional value ("[value]"): the next
 // argument is theirs only when it does not start with "-".
 var keepOptional = set("--debug", "-d", "--prompt-suggestions",
-	"--remote-control", "--worktree", "-w")
+	"--remote-control")
 
 // keepVariadic are flags kept with every following argument that does not
 // start with "-" ("<values...>").
