@@ -225,6 +225,10 @@ type Decision struct {
 	Argv  []string
 	Chdir string
 	Env   map[string]string
+	// Unset names variables to remove from the process environment: a
+	// session in ~/.claude must not be looked up in some other directory the
+	// pane's shell happened to inherit as CLAUDE_CONFIG_DIR.
+	Unset []string
 	Skip  bool
 }
 
@@ -248,6 +252,7 @@ func Decide(w io.Writer, home string, configDirs []string, sid string, extra []s
 	transcript, configDir := "", ""
 	argv := []string{"claude"}
 	var env map[string]string
+	var unset []string
 	if uuidRe.MatchString(sid) {
 		transcript, configDir = FindTranscriptIn(configDirs, sid)
 		if transcript != "" {
@@ -259,8 +264,13 @@ func Decide(w io.Writer, home string, configDirs []string, sid string, extra []s
 			argv = []string{"claude-profile", "run", "--", "--resume", sid}
 		} else {
 			argv = []string{"claude", "--resume", sid}
-			if configDir != "" && filepath.Clean(configDir) != filepath.Clean(filepath.Join(home, ".claude")) {
+			switch {
+			case configDir == "":
+				// Not found: leave the environment as it is.
+			case filepath.Clean(configDir) != filepath.Clean(filepath.Join(home, ".claude")):
 				env = map[string]string{"CLAUDE_CONFIG_DIR": configDir}
+			default:
+				unset = []string{"CLAUDE_CONFIG_DIR"}
 			}
 		}
 	} else {
@@ -289,7 +299,7 @@ func Decide(w io.Writer, home string, configDirs []string, sid string, extra []s
 	if meta != nil {
 		chdir = ChdirTarget(*meta, transcript)
 	}
-	return Decision{Argv: argv, Chdir: chdir, Env: env}
+	return Decision{Argv: argv, Chdir: chdir, Env: env, Unset: unset}
 }
 
 // TailLines returns the last n lines of data (n <= 0 returns data

@@ -315,13 +315,13 @@ func TestDecideWithoutClaudeProfile(t *testing.T) {
 	// The default directory (even spelled with a trailing slash) needs no env.
 	def := writeTranscriptIn(t, filepath.Join(home, ".claude"), "/x", `{"type":"user"}`)
 	d = Decide(&out, home+"/", []string{def}, sid, nil, false, false, false, false, nil)
-	if len(d.Env) != 0 {
-		t.Fatalf("default config dir set env %v", d.Env)
+	if len(d.Env) != 0 || !reflect.DeepEqual(d.Unset, []string{"CLAUDE_CONFIG_DIR"}) {
+		t.Fatalf("default config dir: env %v unset %v, want the variable removed", d.Env, d.Unset)
 	}
 
 	// Not found anywhere: no env either.
 	d = Decide(&out, home, []string{t.TempDir()}, sid, nil, false, false, false, false, nil)
-	if len(d.Env) != 0 || !reflect.DeepEqual(d.Argv, []string{"claude", "--resume", sid}) {
+	if len(d.Env) != 0 || len(d.Unset) != 0 || !reflect.DeepEqual(d.Argv, []string{"claude", "--resume", sid}) {
 		t.Fatalf("missing transcript: %+v", d)
 	}
 }

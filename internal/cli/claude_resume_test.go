@@ -251,11 +251,62 @@ func TestClaudeResumeFlagsFirstExtra(t *testing.T) {
 }
 
 func TestEnvWithReplacesExisting(t *testing.T) {
-	got := envWith([]string{"A=1", "CLAUDE_CONFIG_DIR=/old", "B=2"}, map[string]string{"CLAUDE_CONFIG_DIR": "/new"})
+	got := envWith([]string{"A=1", "CLAUDE_CONFIG_DIR=/old", "B=2"}, map[string]string{"CLAUDE_CONFIG_DIR": "/new"}, nil)
 	if want := []string{"A=1", "B=2", "CLAUDE_CONFIG_DIR=/new"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("env = %q, want %q", got, want)
 	}
-	if got := envWith([]string{"A=1"}, nil); !reflect.DeepEqual(got, []string{"A=1"}) {
+	if got := envWith([]string{"A=1"}, nil, nil); !reflect.DeepEqual(got, []string{"A=1"}) {
 		t.Fatalf("env = %q", got)
+	}
+}
+
+func TestEnvWithUnset(t *testing.T) {
+	got := envWith([]string{"A=1", "CLAUDE_CONFIG_DIR=/old"}, nil, []string{"CLAUDE_CONFIG_DIR"})
+	if want := []string{"A=1"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("env = %q, want %q", got, want)
+	}
+}
+
+// TestClaudeResumeInheritedConfigDir: without claude-profile, a session in
+// ~/.claude is resumed with no CLAUDE_CONFIG_DIR even when the shell
+// inherited one, and a ~/.claude-work session gets that directory.
+func TestClaudeResumeInheritedConfigDir(t *testing.T) {
+	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	for _, tc := range []struct{ dir, want string }{
+		{".claude", ""},
+		{".claude-work", "CLAUDE_CONFIG_DIR="},
+	} {
+		t.Run(tc.dir, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", "/elsewhere")
+			tdir := filepath.Join(home, tc.dir, "projects", "-x")
+			if err := os.MkdirAll(tdir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(tdir, sid+".jsonl"), []byte("{\"type\":\"user\"}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var gotEnv []string
+			execveFn = func(path string, argv []string, env []string) error { gotEnv = env; return nil }
+			lookPathFn = noProfileLookPath
+			t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
+			var out, errb bytes.Buffer
+			if code := Run([]string{"claude-resume", "--no-saved", sid}, &out, &errb); code != 0 {
+				t.Fatalf("exit %d; stderr=%q", code, errb.String())
+			}
+			var vals []string
+			for _, kv := range gotEnv {
+				if strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") {
+					vals = append(vals, kv)
+				}
+			}
+			if tc.want == "" && len(vals) != 0 {
+				t.Fatalf("~/.claude session kept %q", vals)
+			}
+			if tc.want != "" && !reflect.DeepEqual(vals, []string{"CLAUDE_CONFIG_DIR=" + filepath.Join(home, tc.dir)}) {
+				t.Fatalf("env = %q", vals)
+			}
+		})
 	}
 }

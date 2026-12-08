@@ -91,18 +91,18 @@ func savedFromStore(store *snapshot.Store, sid string) []byte {
 	return nil
 }
 
-// envWith returns env with each of set applied: an existing NAME= entry is
-// replaced rather than followed by a duplicate.
-func envWith(env []string, set map[string]string) []string {
-	if len(set) == 0 {
+// envWith returns env with each of set applied (an existing NAME= entry is
+// replaced rather than followed by a duplicate) and each name in unset
+// removed.
+func envWith(env []string, set map[string]string, unset []string) []string {
+	if len(set) == 0 && len(unset) == 0 {
 		return env
 	}
 	out := make([]string, 0, len(env)+len(set))
 	for _, kv := range env {
-		if name, _, _ := strings.Cut(kv, "="); name != "" {
-			if _, replaced := set[name]; replaced {
-				continue
-			}
+		name, _, _ := strings.Cut(kv, "=")
+		if _, replaced := set[name]; replaced || slices.Contains(unset, name) {
+			continue
 		}
 		out = append(out, kv)
 	}
@@ -191,7 +191,7 @@ func init() {
 			fmt.Fprintln(stderr, "claude-resume: `claude` not found on PATH")
 			return 127
 		}
-		if err := execveFn(path, d.Argv, envWith(os.Environ(), d.Env)); err != nil {
+		if err := execveFn(path, d.Argv, envWith(os.Environ(), d.Env, d.Unset)); err != nil {
 			fmt.Fprintln(stderr, "claude-resume: exec:", err)
 			return 127
 		}
