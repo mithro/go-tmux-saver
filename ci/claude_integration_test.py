@@ -184,14 +184,25 @@ def main():
         wait_for("placeholder banner", lambda: "Enter = resume" in pane_text())
         if sid[:8] not in pane_text():
             sys.exit(f"banner does not show the session id\n{pane_text()}")
-        # The typed placeholder line carries the session's flags after `--`.
-        if f"-- {FLAG}" not in pane_text():
-            sys.exit(f"placeholder lost the flag, want '-- {FLAG}'\n{pane_text()}")
-        log(f"placeholder carries '-- {FLAG}'")
         captures = list((DATA / "suspend").glob("*.txt"))
         if not captures:
             sys.exit("no saved-output capture written")
         log(f"capture: {captures[0].name} ({captures[0].stat().st_size} bytes)")
+
+        # The waiting placeholder carries the session's flags after `--`. Its
+        # own argv is checked: the typed line itself has scrolled off the
+        # 50-row pane under the saved capture and the banner.
+        def placeholder_flags():
+            out = subprocess.run(["pgrep", "-f", sid], capture_output=True, text=True)
+            for p in out.stdout.split():
+                try:
+                    argv = Path(f"/proc/{p}/cmdline").read_bytes().split(b"\0")
+                except OSError:
+                    continue
+                if b"--" in argv and argv[argv.index(b"--") + 1:][:1] == [FLAG.encode()]:
+                    return True
+            return False
+        wait_for(f"placeholder process carries '-- {FLAG}'", placeholder_flags)
 
         # ── the parked pane saves back as the same session ──
         r = gts("save", "--no-display")
