@@ -18,8 +18,10 @@ For every pane, the collector walks the pane's `/proc` process subtree and
 classifies it (`internal/procs.Resolve`):
 
 1. **Registry match** — a process with comm `claude` whose pid has an entry
-   in `~/.claude/sessions/<pid>.json` (written by Claude Code itself) gives
-   the session id directly. The entry's `procStart` is validated against
+   in `<CLAUDE_CONFIG_DIR or ~/.claude>/sessions/<pid>.json` (written by
+   Claude Code itself) gives the session id directly. The variable is read
+   from `/proc/<pid>/environ` of `claude` processes only. The entry's
+   `procStart` is validated against
    the live process start time, so a recycled pid or stale file never
    attaches the wrong conversation.
 2. **Command-line fallback** — any process in the subtree whose cmdline
@@ -116,7 +118,10 @@ follow the `--`, so the resumed session starts with them again. Not replayed:
 - **the prompt**: positional arguments (and everything after a literal `--`),
 - **options that select a session**: `--resume`/`-r`, `--continue`/`-c`,
   `--session-id`, `--from-pr`, `--teleport`, `--cloud`, `--fork-session`
-  (the placeholder adds its own `--resume`),
+  (the placeholder adds its own `--resume`); a short one written with its
+  value attached or combined (`-r<id>`, `-wfoo`, `-pc`) goes whole,
+- **options that start something new**: `--environment <id>` (a new cloud
+  session) and `--file <specs...>` (downloads files at startup),
 - **options that change where or how it runs**: `--worktree`/`-w`, `--tmux`,
   `--bg`/`--background`, `--desktop`, and the non-interactive `--print`/`-p`
   (plus `--version` and `--help`).
@@ -151,17 +156,23 @@ no pane was considered. One object per Claude pane considered:
 
 `result` is `suspended`, `skipped`, `failed` or `would suspend` (a dry run);
 `reason` is left out when empty; `session_id` is `""` when the pane has no
-Claude; `pane` is `""` for a window that could not be listed or resolved. A
-run that fails early (no process table, a pane that no longer exists, an
-unknown window) still prints one array holding a single `failed` object whose
-`reason` is the error, and exits 1. The exit status is as without `--json`: 1
-when any pane failed.
+Claude; `pane` is `""` for a window that could not be listed or resolved.
+
+A run that fails early, once it is running (the process table cannot be
+scanned, the pane given to `--pane` no longer exists, the live tmux windows
+cannot be listed, a window argument matches nothing), still prints one array
+holding a single `failed` object whose `reason` is the error, and exits 1.
+Its `target` is `""` for `--pane`, `--all` for `--all`, and the window
+argument (`<session>:<window>`) otherwise. A failure before that point
+(config, transport, the claude-suspend binary, `TMUX_PANE` unset, a usage
+error) prints text on stderr and no array. The exit status is as without
+`--json`: 1 when any pane failed.
 
 `--restart` makes the typed placeholder carry `--now`, which asks
 `claude-resume` to start the session at once instead of waiting for Enter.
-(`claude-resume` accepts `--now` already; it takes effect in a later change.)
 
-Panes not running Claude are skipped silently (window and `--all` forms; `--pane` reports it); a pane already at the
+Panes not running Claude are skipped silently (window and `--all` forms;
+`--pane` reports it); a pane already at the
 placeholder resolves as Claude but has no live process, so it is skipped
 too (suspend is idempotent).
 
@@ -216,5 +227,8 @@ drift.
 
 Snapshots store the session **id**, the pane's terminal scrollback (as any
 pane's is, honouring `contents.enabled`), and nothing from the transcript.
-The transcript under `~/.claude/projects/` is only *read*, at
-placeholder-display time, on the machine it already lives on.
+The transcript under `projects/` of `~/.claude` or any `~/.claude-*` config
+directory is only *read*, at placeholder-display time, on the machine it
+already lives on; so are the `sessions/` registries of those directories at
+save time. `/proc/<pid>/environ` is read for `claude` processes only, and
+only for the one variable `CLAUDE_CONFIG_DIR`.
