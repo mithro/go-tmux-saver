@@ -12,25 +12,44 @@ package claudeargs
 
 import "strings"
 
+// The tables were checked against `claude --help` of Claude Code 2.1.339.
+// An option the tables do not know is kept alone, so a newer Claude's
+// switches survive; one of its value-taking options missing here would have
+// its value dropped or misread, so recheck the help when updating them.
+
 // dropWithValue are flags removed together with the value after them.
-var dropWithValue = set("--resume", "-r", "--session-id", "--from-pr")
+var dropWithValue = set("--session-id")
+
+// dropOptional are session-selecting flags with an optional value ("[value]"
+// in the help): the next argument is theirs only when it does not start
+// with "-". Removed together with that value.
+var dropOptional = set("--resume", "-r", "--from-pr", "--teleport", "--cloud")
 
 // dropAlone are flags removed on their own: they pick a session, change the
 // mode to non-interactive, or print something and exit.
 var dropAlone = set("--continue", "-c", "--fork-session", "--print", "-p",
 	"--version", "-v", "--help", "-h")
 
-// keepWithValue are flags kept with the one value after them.
-var keepWithValue = set("--model", "--fallback-model", "--permission-mode",
-	"--settings", "--setting-sources", "--append-system-prompt",
-	"--system-prompt", "--agent", "--agents", "--output-format",
-	"--input-format", "--name", "-n", "--debug-file", "--max-turns")
+// keepWithValue are flags kept with the one value after them ("<value>").
+var keepWithValue = set("--agent", "--agents", "--append-system-prompt",
+	"--autocompact", "--debug-file", "--effort", "--environment",
+	"--fallback-model", "--input-format", "--json-schema", "--max-budget-usd",
+	"--max-turns", "--model", "--name", "-n", "--output-format",
+	"--permission-mode", "--permission-prompts", "--plugin-dir",
+	"--plugin-url", "--remote-control-session-name-prefix",
+	"--setting-sources", "--settings", "--system-prompt",
+	"--system-prompt-snapshot")
+
+// keepOptional are flags kept with an optional value ("[value]"): the next
+// argument is theirs only when it does not start with "-".
+var keepOptional = set("--debug", "-d", "--prompt-suggestions",
+	"--remote-control", "--worktree", "-w")
 
 // keepVariadic are flags kept with every following argument that does not
-// start with "-".
+// start with "-" ("<values...>").
 var keepVariadic = set("--add-dir", "--mcp-config", "--allowed-tools",
-	"--allowedTools", "--disallowed-tools", "--disallowedTools",
-	"--plugin-dir", "--betas")
+	"--allowedTools", "--disallowed-tools", "--disallowedTools", "--betas",
+	"--file", "--tools")
 
 func set(names ...string) map[string]bool {
 	m := make(map[string]bool, len(names))
@@ -54,10 +73,20 @@ func Replay(args []string) []string {
 			// A positional argument: the prompt.
 		case dropWithValue[a]:
 			i++ // its value; past the end when there is none
+		case dropOptional[a]:
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
 		case dropAlone[a]:
 		case keepWithValue[a]:
 			out = append(out, a)
 			if i+1 < len(args) {
+				i++
+				out = append(out, args[i])
+			}
+		case keepOptional[a]:
+			out = append(out, a)
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 				i++
 				out = append(out, args[i])
 			}
@@ -79,5 +108,5 @@ func Replay(args []string) []string {
 // drops. The = form is one token, so no value follows it.
 func dropsWithEquals(a string) bool {
 	name, _, ok := strings.Cut(a, "=")
-	return ok && (dropWithValue[name] || dropAlone[name])
+	return ok && (dropWithValue[name] || dropOptional[name] || dropAlone[name])
 }
