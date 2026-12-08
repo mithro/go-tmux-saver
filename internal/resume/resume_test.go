@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -12,12 +13,17 @@ import (
 const sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 
 // writeTranscript materialises a synthetic session transcript under a
-// projects dir whose folder name is the munge of launchCwd (as Claude Code
-// lays it out), and returns the projects dir.
+// config directory's projects dir, in a folder named for the munge of
+// launchCwd (as Claude Code lays it out), and returns the config directory.
 func writeTranscript(t *testing.T, launchCwd string, lines ...string) string {
 	t.Helper()
-	projects := t.TempDir()
-	dir := filepath.Join(projects, Munge(launchCwd))
+	return writeTranscriptIn(t, t.TempDir(), launchCwd, lines...)
+}
+
+// writeTranscriptIn is writeTranscript into a given config directory.
+func writeTranscriptIn(t *testing.T, configDir, launchCwd string, lines ...string) string {
+	t.Helper()
+	dir := filepath.Join(configDir, "projects", Munge(launchCwd))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +31,7 @@ func writeTranscript(t *testing.T, launchCwd string, lines ...string) string {
 	if err := os.WriteFile(filepath.Join(dir, sid+".jsonl"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return projects
+	return configDir
 }
 
 func TestMunge(t *testing.T) {
@@ -41,7 +47,7 @@ func TestReadMetaAndLabel(t *testing.T) {
 		`{"type":"summary","summary":"DNS outage debugging"}`,
 		`{"type":"assistant","cwd":"`+launch+`/wt","timestamp":"2026-08-26T02:00:00Z"}`,
 	)
-	tr := FindTranscript(projects, sid)
+	tr, _ := FindTranscriptIn([]string{projects}, sid)
 	if tr == "" {
 		t.Fatal("transcript not found")
 	}
@@ -72,7 +78,7 @@ func TestReadMetaAndLabel(t *testing.T) {
 func TestChdirTarget(t *testing.T) {
 	launch := t.TempDir()
 	projects := writeTranscript(t, launch, `{"type":"user","cwd":"`+launch+`","timestamp":"2026-08-26T01:00:00Z"}`)
-	tr := FindTranscript(projects, sid)
+	tr, _ := FindTranscriptIn([]string{projects}, sid)
 	m, _ := ReadMeta(tr)
 	if got := ChdirTarget(m, tr); got != launch {
 		t.Fatalf("ChdirTarget = %q, want %q", got, launch)
@@ -97,7 +103,7 @@ func TestDecideResumeOnEnter(t *testing.T) {
 	projects := writeTranscript(t, launch,
 		`{"type":"user","cwd":"`+launch+`","timestamp":"2026-08-26T01:00:00Z","message":{"content":"do the thing"}}`)
 	var out bytes.Buffer
-	d := Decide(&out, "/home/tim", projects, sid, false, true, func() (string, error) { return "", nil })
+	d := Decide(&out, "/home/tim", []string{projects}, sid, nil, false, false, true, false, func() (string, error) { return "", nil })
 	if d.Skip || len(d.Argv) != 3 || d.Argv[0] != "claude" || d.Argv[2] != sid {
 		t.Fatalf("decision = %+v", d)
 	}
@@ -117,7 +123,7 @@ func TestDecideResumeOnEnter(t *testing.T) {
 
 func TestDecideSkipOnInterrupt(t *testing.T) {
 	var out bytes.Buffer
-	d := Decide(&out, "", t.TempDir(), sid, false, true, func() (string, error) { return "", errors.New("interrupt") })
+	d := Decide(&out, "", []string{t.TempDir()}, sid, nil, false, false, true, false, func() (string, error) { return "", errors.New("interrupt") })
 	if !d.Skip {
 		t.Fatalf("decision = %+v, want skip", d)
 	}
@@ -129,7 +135,7 @@ func TestDecideSkipOnInterrupt(t *testing.T) {
 func TestDecideNonTTYResumesImmediately(t *testing.T) {
 	var out bytes.Buffer
 	called := false
-	d := Decide(&out, "", t.TempDir(), sid, false, false, func() (string, error) { called = true; return "", nil })
+	d := Decide(&out, "", []string{t.TempDir()}, sid, nil, false, false, false, false, func() (string, error) { called = true; return "", nil })
 	if d.Skip || called {
 		t.Fatalf("non-tty must resume without waiting (skip=%v called=%v)", d.Skip, called)
 	}
@@ -140,7 +146,7 @@ func TestDecideNonTTYResumesImmediately(t *testing.T) {
 
 func TestDecideJunkSidFallsBackToPicker(t *testing.T) {
 	var out bytes.Buffer
-	d := Decide(&out, "", t.TempDir(), "not-a-uuid", false, false, nil)
+	d := Decide(&out, "", []string{t.TempDir()}, "not-a-uuid", nil, false, false, false, false, nil)
 	if d.Skip || len(d.Argv) != 1 || d.Argv[0] != "claude" {
 		t.Fatalf("decision = %+v, want plain claude picker", d)
 	}
@@ -241,8 +247,8 @@ func TestChdirTargetWorktreeShapes(t *testing.T) {
 	}
 	var out bytes.Buffer
 	// Decide still resolves to a resume (non-tty announce path).
-	projects := filepath.Dir(filepath.Dir(tr))
-	d := Decide(&out, root, projects, sid2, false, false, nil)
+	projects := filepath.Dir(filepath.Dir(filepath.Dir(tr)))
+	d := Decide(&out, root, []string{projects}, sid2, nil, false, false, false, false, nil)
 	if d.Skip || len(d.Argv) != 3 || d.Chdir != "" {
 		t.Errorf("deleted launch dir: decision = %+v, want resume with no chdir", d)
 	}
@@ -268,5 +274,73 @@ func TestTailLines(t *testing.T) {
 	}
 	if got := string(TailLines([]byte("no-trailing-newline"), 1)); got != "no-trailing-newline" {
 		t.Fatalf("TailLines(no-nl) = %q", got)
+	}
+}
+
+func TestFindTranscriptInProfiles(t *testing.T) {
+	home := t.TempDir()
+	work := filepath.Join(home, ".claude-work")
+	writeTranscriptIn(t, work, "/x", `{"type":"user"}`)
+	dirs := []string{filepath.Join(home, ".claude"), work}
+	tr, dir := FindTranscriptIn(dirs, sid)
+	if dir != work || tr != filepath.Join(work, "projects", "-x", sid+".jsonl") {
+		t.Fatalf("found %q in %q", tr, dir)
+	}
+	if tr, dir := FindTranscriptIn(dirs, "other"); tr != "" || dir != "" {
+		t.Fatalf("missing session found %q in %q", tr, dir)
+	}
+}
+
+func TestDecideThroughClaudeProfile(t *testing.T) {
+	var out bytes.Buffer
+	d := Decide(&out, "/h", []string{t.TempDir()}, sid, []string{"--model", "opus"}, true, false, false, false, nil)
+	want := []string{"claude-profile", "run", "--", "--resume", sid, "--model", "opus"}
+	if !reflect.DeepEqual(d.Argv, want) || len(d.Env) != 0 {
+		t.Fatalf("decision = %+v, want argv %q and no env", d, want)
+	}
+}
+
+func TestDecideWithoutClaudeProfile(t *testing.T) {
+	home := t.TempDir()
+	work := writeTranscriptIn(t, filepath.Join(home, ".claude-work"), "/x", `{"type":"user"}`)
+	var out bytes.Buffer
+	d := Decide(&out, home, []string{filepath.Join(home, ".claude"), work}, sid, []string{"--model", "opus"}, false, false, false, false, nil)
+	if want := []string{"claude", "--resume", sid, "--model", "opus"}; !reflect.DeepEqual(d.Argv, want) {
+		t.Fatalf("argv = %q, want %q", d.Argv, want)
+	}
+	if want := map[string]string{"CLAUDE_CONFIG_DIR": work}; !reflect.DeepEqual(d.Env, want) {
+		t.Fatalf("env = %v, want %v", d.Env, want)
+	}
+
+	// The default directory (even spelled with a trailing slash) needs no env.
+	def := writeTranscriptIn(t, filepath.Join(home, ".claude"), "/x", `{"type":"user"}`)
+	d = Decide(&out, home+"/", []string{def}, sid, nil, false, false, false, false, nil)
+	if len(d.Env) != 0 {
+		t.Fatalf("default config dir set env %v", d.Env)
+	}
+
+	// Not found anywhere: no env either.
+	d = Decide(&out, home, []string{t.TempDir()}, sid, nil, false, false, false, false, nil)
+	if len(d.Env) != 0 || !reflect.DeepEqual(d.Argv, []string{"claude", "--resume", sid}) {
+		t.Fatalf("missing transcript: %+v", d)
+	}
+}
+
+func TestDecideJunkSidIgnoresProfile(t *testing.T) {
+	var out bytes.Buffer
+	d := Decide(&out, "", []string{t.TempDir()}, "junk", []string{"--model", "x"}, true, false, false, false, nil)
+	if !reflect.DeepEqual(d.Argv, []string{"claude", "--model", "x"}) || len(d.Env) != 0 {
+		t.Fatalf("decision = %+v", d)
+	}
+}
+
+func TestDecideNowDoesNotWait(t *testing.T) {
+	var out bytes.Buffer
+	d := Decide(&out, "", []string{t.TempDir()}, sid, nil, false, false, true, true, func() (string, error) {
+		t.Fatal("readLine called with now set")
+		return "", nil
+	})
+	if d.Skip || !strings.Contains(out.String(), "↳ resuming") || !strings.Contains(out.String(), "Resume Claude session") {
+		t.Fatalf("decision = %+v, out = %q", d, out.String())
 	}
 }

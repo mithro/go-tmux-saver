@@ -45,8 +45,9 @@ pane held and waits:
 
 ![restored Claude pane — go-tmux-saver claude-resume](images/claude-resume-banner.svg)
 
-- The banner is read from the session's transcript under
-  `~/.claude/projects/`: project directory (`~`-shortened), git branch, a
+- The banner is read from the session's transcript, found in the `projects/`
+  directory of `~/.claude` or of any `~/.claude-*` config directory (each
+  Claude profile has its own): project directory (`~`-shortened), git branch, a
   one-line label (title > rolling summary > first user prompt), worktree
   and last-active time when present.
 - Above the banner it reprints the pane's **saved console output** — an
@@ -54,7 +55,9 @@ pane held and waits:
   else the pane's scrollback looked up in the store's last snapshot by
   session id (`--saved-lines` tail, default 100). On a full restore the
   scrollback replay already did this, so the planner passes `--no-saved`.
-- **Enter** resumes: the placeholder `exec`s `claude --resume <id>` *from
+- **Enter** resumes (or nothing to press with `--now`, which claude-suspend
+  `--restart` types: the banner and the "resuming" line still print, only
+  the wait is skipped): the placeholder `exec`s `claude --resume <id>` *from
   the session's original launch directory*. `claude --resume` is
   project-scoped by the current directory's munged name, so the chdir is
   what makes resume work regardless of where the pane was recreated — and
@@ -62,6 +65,16 @@ pane held and waits:
   worktree directories, side-by-side worktrees, and munge near-collisions;
   the transcript's own launch cwd always wins). A deleted launch directory
   skips the chdir and still attempts the resume.
+- **Which Claude starts.** With `claude-profile` on `PATH` the placeholder
+  runs `claude-profile run -- --resume <id> …`: claude-profile finds the
+  profile that owns the session and starts it in that profile's own systemd
+  scope. Without it, `claude --resume <id> …` runs directly, with
+  `CLAUDE_CONFIG_DIR` set to the config directory that holds the transcript
+  unless that is `~/.claude`.
+- **The session's flags.** Arguments after `--`
+  (`claude-resume <id> --saved-output f --now -- --model opus`) are the
+  flags the session was started with, which claude-suspend replays; they
+  follow `--resume <id>` when Claude starts.
 - **Ctrl-C** leaves a plain shell in the pane.
 - A missing or unrecognised session id falls back to plain `claude` (the
   resume picker); a non-tty stdin announces and resumes without blocking.

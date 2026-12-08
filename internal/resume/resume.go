@@ -25,14 +25,20 @@ func Munge(path string) string {
 	return strings.NewReplacer("/", "-", ".", "-").Replace(path)
 }
 
-// FindTranscript locates <projectsDir>/<munged-cwd>/<sid>.jsonl by glob, so
-// the (possibly worktree) launch directory doesn't have to be known.
-func FindTranscript(projectsDir, sid string) string {
-	hits, _ := filepath.Glob(filepath.Join(projectsDir, "*", sid+".jsonl"))
-	if len(hits) == 0 {
-		return ""
+// FindTranscriptIn locates <configDir>/projects/<munged-cwd>/<sid>.jsonl in
+// the first of configDirs that holds it (by glob, so the possibly-worktree
+// launch directory need not be known), and returns the transcript with the
+// config directory it was found in. Each Claude config directory (~/.claude,
+// ~/.claude-work, …) keeps its own projects, so a session belongs to one.
+// Both are "" when none holds it.
+func FindTranscriptIn(configDirs []string, sid string) (transcript, configDir string) {
+	for _, dir := range configDirs {
+		hits, _ := filepath.Glob(filepath.Join(dir, "projects", "*", sid+".jsonl"))
+		if len(hits) > 0 {
+			return hits[0], dir
+		}
 	}
-	return hits[0]
+	return "", ""
 }
 
 // Meta is the short human context pulled from a session transcript.
@@ -213,35 +219,54 @@ func Render(w io.Writer, home, sid string, meta *Meta, tty bool) {
 }
 
 // Decision is what the placeholder resolved to: exec Argv (from Chdir when
-// non-empty), or Skip back to the pane's shell.
+// non-empty, with Env set over the process environment), or Skip back to the
+// pane's shell.
 type Decision struct {
 	Argv  []string
 	Chdir string
+	Env   map[string]string
 	Skip  bool
 }
 
 // Decide runs the whole placeholder flow against injected I/O: render the
 // banner, wait for the confirm keypress (readLine returns an error on
 // Ctrl-C/Ctrl-D → skip), announce the choice, and return what to exec.
-// When stdin is not a tty (a send-keys restore — no human to wait on) it
-// announces and resumes immediately rather than block. Either way a visible
-// line records the choice, so a restored pane never silently execs claude.
-func Decide(w io.Writer, home, projectsDir, sid string, stdoutTTY, stdinTTY bool, readLine func() (string, error)) Decision {
+// When stdin is not a tty (a send-keys restore — no human to wait on) or now
+// is set (claude-suspend --restart) it announces and resumes immediately
+// rather than block. Either way a visible line records the choice, so a
+// restored pane never silently execs claude.
+//
+// The session may live in any of configDirs. With claude-profile installed
+// (haveProfile) it is asked to find the owning profile itself and start the
+// session in that profile's scope; otherwise claude runs directly, with
+// CLAUDE_CONFIG_DIR pointing at the directory that holds the transcript
+// unless that is the default home/.claude. extra (the session's own flags,
+// replayed by claude-suspend) follows the resume arguments.
+func Decide(w io.Writer, home string, configDirs []string, sid string, extra []string, haveProfile, stdoutTTY, stdinTTY, now bool, readLine func() (string, error)) Decision {
 	sid = strings.TrimSpace(sid)
 	var meta *Meta
-	transcript := ""
+	transcript, configDir := "", ""
 	argv := []string{"claude"}
+	var env map[string]string
 	if uuidRe.MatchString(sid) {
-		transcript = FindTranscript(projectsDir, sid)
+		transcript, configDir = FindTranscriptIn(configDirs, sid)
 		if transcript != "" {
 			if m, ok := ReadMeta(transcript); ok {
 				meta = &m
 			}
 		}
-		argv = []string{"claude", "--resume", sid}
+		if haveProfile {
+			argv = []string{"claude-profile", "run", "--", "--resume", sid}
+		} else {
+			argv = []string{"claude", "--resume", sid}
+			if configDir != "" && filepath.Clean(configDir) != filepath.Clean(filepath.Join(home, ".claude")) {
+				env = map[string]string{"CLAUDE_CONFIG_DIR": configDir}
+			}
+		}
 	} else {
 		sid = "" // junk that isn't a uuid → plain claude (resume picker)
 	}
+	argv = append(argv, extra...)
 
 	Render(w, home, sid, meta, stdoutTTY)
 
@@ -249,7 +274,7 @@ func Decide(w io.Writer, home, projectsDir, sid string, stdoutTTY, stdinTTY bool
 	if stdoutTTY {
 		d, grn, r = "\033[2m", "\033[32m", "\033[0m"
 	}
-	if stdinTTY {
+	if stdinTTY && !now {
 		if _, err := readLine(); err != nil {
 			fmt.Fprintf(w, "%s↩ skipped — shell ready%s\n", d, r)
 			return Decision{Skip: true}
@@ -264,7 +289,7 @@ func Decide(w io.Writer, home, projectsDir, sid string, stdoutTTY, stdinTTY bool
 	if meta != nil {
 		chdir = ChdirTarget(*meta, transcript)
 	}
-	return Decision{Argv: argv, Chdir: chdir}
+	return Decision{Argv: argv, Chdir: chdir, Env: env}
 }
 
 // TailLines returns the last n lines of data (n <= 0 returns data

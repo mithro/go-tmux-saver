@@ -39,11 +39,12 @@ type SuspendDeps struct {
 	Sleep       func(time.Duration)
 	ExitTimeout time.Duration
 	// IdleFor, when > 0, restricts suspension to sessions whose last
-	// user/assistant turn is at least this old (issue #46). ProjectsDir is
-	// where their transcripts live (~/.claude/projects); Now is the clock.
-	IdleFor     time.Duration
-	ProjectsDir string
-	Now         func() time.Time
+	// user/assistant turn is at least this old (issue #46). ConfigDirs are
+	// the Claude config directories their transcripts may live in; Now is the
+	// clock.
+	IdleFor    time.Duration
+	ConfigDirs []string
+	Now        func() time.Time
 	// DryRun reports what would be suspended without touching any pane.
 	DryRun bool
 	// JSON prints one JSON array of SuspendResult to Out (and no text
@@ -123,8 +124,8 @@ func (r *reporter) finish() (done, failed int, err error) {
 // transcript. The transcript's mtime is useless for this: /remote-control
 // appends bridge/system entries to every open session. ok=false when there
 // is no transcript or no turn yet (a never-messaged session).
-func lastTurn(projectsDir, sid string) (time.Time, bool) {
-	path := resume.FindTranscript(projectsDir, sid)
+func lastTurn(configDirs []string, sid string) (time.Time, bool) {
+	path, _ := resume.FindTranscriptIn(configDirs, sid)
 	if path == "" {
 		return time.Time{}, false
 	}
@@ -146,7 +147,7 @@ func idleGate(d SuspendDeps, sid string) (pass bool, note string) {
 	if d.IdleFor <= 0 {
 		return true, ""
 	}
-	ts, ok := lastTurn(d.ProjectsDir, sid)
+	ts, ok := lastTurn(d.ConfigDirs, sid)
 	if !ok {
 		return false, "no transcript or no turn yet"
 	}
@@ -570,7 +571,7 @@ func init() {
 			Allowlist: cfg.Allowlist, Exe: exe,
 			SavedDir: filepath.Join(store.Dir, "suspend"),
 			Out:      stdout, Sleep: time.Sleep, ExitTimeout: *exitTimeout,
-			IdleFor: *idleFor, ProjectsDir: filepath.Join(home, ".claude", "projects"),
+			IdleFor: *idleFor, ConfigDirs: procs.ConfigDirs(home),
 			Now: time.Now, DryRun: *dryRun, JSON: *asJSON, Restart: *restart,
 		}
 		var done, failed int

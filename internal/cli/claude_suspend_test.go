@@ -230,10 +230,10 @@ var idleNow = time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
 
 // writeTranscript puts a <projects>/<slug>/<suspendSID>.jsonl holding the
 // given JSONL lines and returns the projects dir.
-func writeTranscript(t *testing.T, lines ...string) string {
+func writeTranscript(t *testing.T, lines ...string) []string {
 	t.Helper()
-	projects := t.TempDir()
-	dir := filepath.Join(projects, "-home-u-proj")
+	cfg := t.TempDir()
+	dir := filepath.Join(cfg, "projects", "-home-u-proj")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func writeTranscript(t *testing.T, lines ...string) string {
 	if err := os.WriteFile(filepath.Join(dir, suspendSID+".jsonl"), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return projects
+	return []string{cfg}
 }
 
 // turn renders one transcript entry of the given type at now-ago.
@@ -254,7 +254,7 @@ func turn(typ string, ago time.Duration) string {
 func TestRunSuspendIdleSkipsActive(t *testing.T) {
 	f := suspendFake()
 	d, out := suspendFixture(t, f, true)
-	d.ProjectsDir = writeTranscript(t, turn("user", 50*time.Hour), turn("assistant", time.Hour))
+	d.ConfigDirs = writeTranscript(t, turn("user", 50*time.Hour), turn("assistant", time.Hour))
 	d.Now = func() time.Time { return idleNow }
 	d.IdleFor = 48 * time.Hour
 	done, failed, err := RunSuspend(context.Background(), d, "default", "1", false)
@@ -274,7 +274,7 @@ func TestRunSuspendIdleSkipsActive(t *testing.T) {
 func TestRunSuspendIdleSuspendsIdle(t *testing.T) {
 	f := suspendFake()
 	d, out := suspendFixture(t, f, true)
-	d.ProjectsDir = writeTranscript(t, turn("user", 73*time.Hour), turn("assistant", 72*time.Hour), turn("system", time.Minute))
+	d.ConfigDirs = writeTranscript(t, turn("user", 73*time.Hour), turn("assistant", 72*time.Hour), turn("system", time.Minute))
 	d.Now = func() time.Time { return idleNow }
 	d.IdleFor = 48 * time.Hour
 	done, failed, err := RunSuspend(context.Background(), d, "default", "1", false)
@@ -291,7 +291,7 @@ func TestRunSuspendIdleSuspendsIdle(t *testing.T) {
 func TestRunSuspendIdleNoTranscript(t *testing.T) {
 	f := suspendFake()
 	d, out := suspendFixture(t, f, true)
-	d.ProjectsDir = t.TempDir()
+	d.ConfigDirs = []string{t.TempDir()}
 	d.Now = func() time.Time { return idleNow }
 	d.IdleFor = 48 * time.Hour
 	done, failed, err := RunSuspend(context.Background(), d, "default", "1", false)
@@ -308,7 +308,7 @@ func TestRunSuspendIdleNoTranscript(t *testing.T) {
 func TestRunSuspendDryRun(t *testing.T) {
 	f := suspendFake()
 	d, out := suspendFixture(t, f, true)
-	d.ProjectsDir = writeTranscript(t, turn("assistant", 72*time.Hour))
+	d.ConfigDirs = writeTranscript(t, turn("assistant", 72*time.Hour))
 	d.Now = func() time.Time { return idleNow }
 	d.IdleFor = 48 * time.Hour
 	d.DryRun = true
@@ -334,7 +334,7 @@ func TestRunSuspendDryRunReportsUnsafeScreen(t *testing.T) {
 	f := suspendFake()
 	f.Replies["capture-pane -p -t \"%5\""] = screenDialog
 	d, out := suspendFixture(t, f, true)
-	d.ProjectsDir = writeTranscript(t, turn("assistant", 72*time.Hour))
+	d.ConfigDirs = writeTranscript(t, turn("assistant", 72*time.Hour))
 	d.Now = func() time.Time { return idleNow }
 	d.IdleFor = 48 * time.Hour
 	d.DryRun = true

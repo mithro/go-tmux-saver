@@ -2,14 +2,24 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/mithro/go-tmux-saver/internal/snapshot"
 )
+
+// noProfileLookPath finds every program but claude-profile.
+func noProfileLookPath(name string) (string, error) {
+	if name == "claude-profile" {
+		return "", errors.New("not found")
+	}
+	return "/stub/" + name, nil
+}
 
 // TestClaudeResumeCLIExecsClaude drives the subcommand with a swapped exec:
 // non-tty stdin/stdout (as in a send-keys restore) must resolve straight to
@@ -20,7 +30,7 @@ func TestClaudeResumeCLIExecsClaude(t *testing.T) {
 		got = argv
 		return nil
 	}
-	lookPathFn = func(name string) (string, error) { return "/stub/" + name, nil }
+	lookPathFn = noProfileLookPath
 	t.Cleanup(func() { execveFn, lookPathFn = nil, nil }) // no test may exec for real
 
 	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -44,7 +54,7 @@ func TestClaudeResumeCLIJunkSidPicker(t *testing.T) {
 		got = argv
 		return nil
 	}
-	lookPathFn = func(name string) (string, error) { return "/stub/" + name, nil }
+	lookPathFn = noProfileLookPath
 	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
 
 	var out, errb bytes.Buffer
@@ -65,7 +75,7 @@ func TestRunMultiCallClaudeResume(t *testing.T) {
 		got = argv
 		return nil
 	}
-	lookPathFn = func(name string) (string, error) { return "/stub/" + name, nil }
+	lookPathFn = noProfileLookPath
 	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
 
 	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -91,7 +101,7 @@ func TestRunMultiCallClaudeResume(t *testing.T) {
 // /proc re-detection still matches.
 func TestClaudeResumeSavedOutputFile(t *testing.T) {
 	execveFn = func(path string, argv []string, env []string) error { return nil }
-	lookPathFn = func(name string) (string, error) { return "/stub/" + name, nil }
+	lookPathFn = noProfileLookPath
 	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
 
 	saved := filepath.Join(t.TempDir(), "saved.txt")
@@ -120,7 +130,7 @@ func TestClaudeResumeSavedOutputFile(t *testing.T) {
 // and prints (the tail of) its saved scrollback; --no-saved suppresses it.
 func TestClaudeResumeSavedOutputFromStore(t *testing.T) {
 	execveFn = func(path string, argv []string, env []string) error { return nil }
-	lookPathFn = func(name string) (string, error) { return "/stub/" + name, nil }
+	lookPathFn = noProfileLookPath
 	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
 
 	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -165,14 +175,14 @@ func TestClaudeResumeSavedOutputFromStore(t *testing.T) {
 
 // TestClaudeResumeAcceptsNow: claude-suspend --restart types
 // `claude-resume <sid> --saved-output f --now -- <flags>`; the placeholder
-// must not reject --now (it has no effect yet).
+// must accept --now and pass the flags after `--` on to Claude.
 func TestClaudeResumeAcceptsNow(t *testing.T) {
 	var got []string
 	execveFn = func(path string, argv []string, env []string) error {
 		got = argv
 		return nil
 	}
-	lookPathFn = func(name string) (string, error) { return "/stub/" + name, nil }
+	lookPathFn = noProfileLookPath
 	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
 
 	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -183,7 +193,69 @@ func TestClaudeResumeAcceptsNow(t *testing.T) {
 	if strings.Contains(errb.String(), "flag provided but not defined") {
 		t.Fatalf("stderr = %q", errb.String())
 	}
-	if len(got) == 0 || got[0] != "claude" {
-		t.Fatalf("exec argv = %q", got)
+	if want := []string{"claude", "--resume", sid, "--model", "x"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("exec argv = %q, want %q", got, want)
+	}
+}
+
+// TestClaudeResumeParsesFlagsAfterDashes: the whole typed line, through
+// claude-profile when it is installed.
+func TestClaudeResumeParsesFlagsAfterDashes(t *testing.T) {
+	var gotPath string
+	var got, gotEnv []string
+	execveFn = func(path string, argv []string, env []string) error {
+		gotPath, got, gotEnv = path, argv, env
+		return nil
+	}
+	lookPathFn = func(name string) (string, error) { return "/stub/" + name, nil }
+	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
+
+	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	saved := filepath.Join(t.TempDir(), "saved")
+	if err := os.WriteFile(saved, []byte("old output\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	args := []string{"claude-resume", sid, "--saved-output", saved, "--now", "--", "--model", "opus"}
+	if code := Run(args, &out, &errb); code != 0 {
+		t.Fatalf("exit %d; stderr=%q", code, errb.String())
+	}
+	if want := []string{"claude-profile", "run", "--", "--resume", sid, "--model", "opus"}; !reflect.DeepEqual(got, want) || gotPath != "/stub/claude-profile" {
+		t.Fatalf("exec %q argv = %q, want %q", gotPath, got, want)
+	}
+	for _, kv := range gotEnv {
+		if strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") && os.Getenv("CLAUDE_CONFIG_DIR") == "" {
+			t.Fatalf("claude-profile must set the variable itself, env has %q", kv)
+		}
+	}
+	if !strings.Contains(out.String(), "old output") || !strings.Contains(out.String(), "↳ resuming") {
+		t.Fatalf("out = %q", out.String())
+	}
+}
+
+// TestClaudeResumeFlagsFirstExtra: flags may precede the session id.
+func TestClaudeResumeFlagsFirstExtra(t *testing.T) {
+	var got []string
+	execveFn = func(path string, argv []string, env []string) error { got = argv; return nil }
+	lookPathFn = noProfileLookPath
+	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
+
+	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	var out, errb bytes.Buffer
+	if code := Run([]string{"claude-resume", "--now", sid, "--", "--model", "opus"}, &out, &errb); code != 0 {
+		t.Fatalf("exit %d; stderr=%q", code, errb.String())
+	}
+	if want := []string{"claude", "--resume", sid, "--model", "opus"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("exec argv = %q, want %q", got, want)
+	}
+}
+
+func TestEnvWithReplacesExisting(t *testing.T) {
+	got := envWith([]string{"A=1", "CLAUDE_CONFIG_DIR=/old", "B=2"}, map[string]string{"CLAUDE_CONFIG_DIR": "/new"})
+	if want := []string{"A=1", "B=2", "CLAUDE_CONFIG_DIR=/new"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("env = %q, want %q", got, want)
+	}
+	if got := envWith([]string{"A=1"}, nil); !reflect.DeepEqual(got, []string{"A=1"}) {
+		t.Fatalf("env = %q", got)
 	}
 }
