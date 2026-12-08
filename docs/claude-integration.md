@@ -138,13 +138,17 @@ no pane was considered. One object per Claude pane considered:
 
 `result` is `suspended`, `skipped`, `failed` or `would suspend` (a dry run);
 `reason` is left out when empty; `session_id` is `""` when the pane has no
-Claude. The exit status is as without `--json`: 1 when any pane failed.
+Claude; `pane` is `""` for a window that could not be listed or resolved. A
+run that fails early (no process table, a pane that no longer exists, an
+unknown window) still prints one array holding a single `failed` object whose
+`reason` is the error, and exits 1. The exit status is as without `--json`: 1
+when any pane failed.
 
 `--restart` makes the typed placeholder carry `--now`, which asks
 `claude-resume` to start the session at once instead of waiting for Enter.
 (`claude-resume` accepts `--now` already; it takes effect in a later change.)
 
-Panes not running Claude are skipped silently; a pane already at the
+Panes not running Claude are skipped silently (window and `--all` forms; `--pane` reports it); a pane already at the
 placeholder resolves as Claude but has no live process, so it is skipped
 too (suspend is idempotent).
 

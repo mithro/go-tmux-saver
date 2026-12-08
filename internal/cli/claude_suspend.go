@@ -56,10 +56,11 @@ type SuspendDeps struct {
 
 // SuspendResult is one Claude pane considered by claude-suspend; with --json
 // the keys are an interface other tools read. SessionID is "" (but present)
-// when the pane has no Claude, Reason is left out when empty.
+// when the pane has no Claude, Pane is "" for a window that could not be
+// listed or resolved, Reason is left out when empty.
 type SuspendResult struct {
 	Pane      string `json:"pane"`
-	Target    string `json:"target,omitempty"`
+	Target    string `json:"target"`
 	SessionID string `json:"session_id"`
 	Result    string `json:"result"` // suspended, skipped, failed or would suspend
 	Reason    string `json:"reason,omitempty"`
@@ -404,13 +405,33 @@ func suspendWindow(ctx context.Context, d SuspendDeps, rep *reporter, tb *procs.
 // RunSuspendPane suspends the one pane paneID (e.g. "%5"), wherever it is.
 // Unlike the window forms it reports a pane that has no Claude.
 func RunSuspendPane(ctx context.Context, d SuspendDeps, paneID string) (done, failed int, err error) {
+	done, failed, err = runSuspendPane(ctx, d, paneID)
+	return failEarly(d, SuspendResult{Pane: paneID}, done, failed, err)
+}
+
+// failEarly is for a run that stops before it can report any pane: with
+// --json stdout must still be one array, holding that one failure (the
+// exit status is then 1 through failed, and nothing goes to stderr).
+func failEarly(d SuspendDeps, res SuspendResult, done, failed int, err error) (int, int, error) {
+	if err == nil || !d.JSON {
+		return done, failed, err
+	}
+	res.Result, res.Reason = "failed", err.Error()
+	rep := &reporter{d: d, rs: []SuspendResult{res}}
+	return rep.finish()
+}
+
+func runSuspendPane(ctx context.Context, d SuspendDeps, paneID string) (done, failed int, err error) {
 	tb, err := d.Scan()
 	if err != nil {
 		return 0, 0, err
 	}
 	lines, err := d.T.Run(ctx, fmt.Sprintf("display-message -p -t %s \"#{session_name}\t#{window_index}\t#{pane_pid}\"", tmuxctl.Quote(paneID)))
-	if err != nil || len(lines) == 0 {
+	if err != nil {
 		return 0, 0, fmt.Errorf("pane %s: %v", paneID, err)
+	}
+	if len(lines) == 0 {
+		return 0, 0, fmt.Errorf("pane %s: not found", paneID)
 	}
 	f := strings.Split(lines[0], "\t")
 	if len(f) != 3 {
@@ -430,6 +451,15 @@ func RunSuspendPane(ctx context.Context, d SuspendDeps, paneID string) (done, fa
 // RunSuspend executes claude-suspend: one window (by [session +] index or
 // name) or, with all=true, every window of every session group.
 func RunSuspend(ctx context.Context, d SuspendDeps, sessArg, winArg string, all bool) (done, failed int, err error) {
+	done, failed, err = runSuspend(ctx, d, sessArg, winArg, all)
+	target := sessArg + ":" + winArg
+	if all {
+		target = "--all"
+	}
+	return failEarly(d, SuspendResult{Target: target}, done, failed, err)
+}
+
+func runSuspend(ctx context.Context, d SuspendDeps, sessArg, winArg string, all bool) (done, failed int, err error) {
 	tb, err := d.Scan()
 	if err != nil {
 		return 0, 0, err

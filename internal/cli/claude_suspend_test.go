@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -427,7 +428,20 @@ func typedPlaceholder(t *testing.T, f *tmuxctl.Fake) []string {
 	if i < 0 || j < 0 {
 		t.Fatalf("unexpected send-keys shape: %s", line)
 	}
-	text := strings.ReplaceAll(strings.ReplaceAll(line[i+3:j], `\"`, `"`), `\\`, `\`)
+	// Undo tmux double-quote escaping: \", \\ and \n.
+	var tb strings.Builder
+	raw := line[i+3 : j]
+	for k := 0; k < len(raw); k++ {
+		if raw[k] == '\\' && k+1 < len(raw) {
+			k++
+			if raw[k] == 'n' {
+				tb.WriteByte('\n')
+				continue
+			}
+		}
+		tb.WriteByte(raw[k])
+	}
+	text := tb.String()
 	var argv []string
 	var cur strings.Builder
 	in := false
@@ -481,7 +495,7 @@ func TestSuspendTypesTheFlags(t *testing.T) {
 func TestSuspendQuotesAwkwardFlags(t *testing.T) {
 	f := suspendFake()
 	d, _ := suspendFixture(t, f, true)
-	awkward := `it's "q"`
+	awkward := "it's \"q\"\nline two"
 	withCmdline(t, &d, "101", "claude", "--append-system-prompt", awkward)
 	if done, _, err := RunSuspend(context.Background(), d, "default", "1", false); err != nil || done != 1 {
 		t.Fatalf("done=%d err=%v", done, err)
@@ -651,5 +665,69 @@ func TestSuspendJSONEmptyIsArray(t *testing.T) {
 	}
 	if out.String() != "[]\n" {
 		t.Fatalf("got %q", out.String())
+	}
+}
+
+func TestSuspendJSONEarlyFailure(t *testing.T) {
+	ctx := context.Background()
+	// --pane: the pane is gone (the fake has no reply for it, so it errors).
+	f := suspendFake()
+	d, out := suspendFixture(t, f, true)
+	d.JSON = true
+	done, failed, err := RunSuspendPane(ctx, d, "%9")
+	if err != nil || done != 0 || failed != 1 {
+		t.Fatalf("done=%d failed=%d err=%v", done, failed, err)
+	}
+	rs := decodeResults(t, out.String())
+	if len(rs) != 1 || rs[0].Pane != "%9" || rs[0].Result != "failed" || rs[0].Reason == "" || !strings.Contains(out.String(), `"target":""`) {
+		t.Fatalf("%s", out.String())
+	}
+	// Window form: the window name does not resolve.
+	f = suspendFake()
+	f.Replies[`list-windows -t "=default" -F "#{window_index}\t#{window_name}"`] = []string{"0\th"}
+	d, out = suspendFixture(t, f, true)
+	d.JSON = true
+	done, failed, err = RunSuspend(ctx, d, "default", "nope", false)
+	if err != nil || done != 0 || failed != 1 {
+		t.Fatalf("done=%d failed=%d err=%v", done, failed, err)
+	}
+	rs = decodeResults(t, out.String())
+	if len(rs) != 1 || rs[0].Pane != "" || rs[0].Target != "default:nope" || rs[0].Result != "failed" {
+		t.Fatalf("%s", out.String())
+	}
+	// Scan failure.
+	d, out = suspendFixture(t, suspendFake(), true)
+	d.JSON = true
+	d.Scan = func() (*procs.Table, error) { return nil, os.ErrPermission }
+	if _, failed, err = RunSuspend(ctx, d, "", "", true); err != nil || failed != 1 {
+		t.Fatalf("failed=%d err=%v", failed, err)
+	}
+	if rs = decodeResults(t, out.String()); len(rs) != 1 || rs[0].Result != "failed" {
+		t.Fatalf("%s", out.String())
+	}
+}
+
+func TestSuspendPaneNoLines(t *testing.T) {
+	f := suspendFake()
+	f.Replies["display-message -p -t \"%5\" \"#{session_name}\t#{window_index}\t#{pane_pid}\""] = []string{}
+	d, _ := suspendFixture(t, f, true)
+	_, _, err := RunSuspendPane(context.Background(), d, "%5")
+	if err == nil || err.Error() != "pane %5: not found" {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestSuspendCommandUsage: the flag wiring refuses --pane with a window
+// argument or with --all before touching tmux.
+func TestSuspendCommandUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"claude-suspend", "--pane", "%5", "3"},
+		{"claude-suspend", "--pane", "%5", "--all"},
+		{"claude-suspend", "--pane", "5"},
+	} {
+		var out, errb bytes.Buffer
+		if code := Run(args, &out, &errb); code != 2 || !strings.Contains(errb.String(), "usage: claude-suspend") {
+			t.Errorf("%q: exit %d, stderr %q", args, code, errb.String())
+		}
 	}
 }
