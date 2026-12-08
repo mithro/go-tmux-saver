@@ -38,7 +38,7 @@ func suspendFixture(t *testing.T, f *tmuxctl.Fake, claudeExits bool) (SuspendDep
 	var out strings.Builder
 	d := SuspendDeps{
 		T:   f,
-		Reg: procs.ClaudeRegistry{Dir: "../procs/testdata/sessions"},
+		Reg: procs.ClaudeRegistry{Home: "../procs/testdata/home"},
 		Scan: func() (*procs.Table, error) {
 			calls++
 			if claudeExits && calls > 1 {
@@ -46,11 +46,11 @@ func suspendFixture(t *testing.T, f *tmuxctl.Fake, claudeExits bool) (SuspendDep
 			}
 			return procs.Scan("../procs/testdata/proc")
 		},
-		Allowlist: procs.DefaultAllowlist,
-		Exe:       "/usr/bin/go-tmux-saver",
-		SavedDir:  filepath.Join(t.TempDir(), "suspend"),
-		Out:       &out,
-		Sleep:     func(time.Duration) {},
+		Allowlist:   procs.DefaultAllowlist,
+		Exe:         "/usr/bin/go-tmux-saver",
+		SavedDir:    filepath.Join(t.TempDir(), "suspend"),
+		Out:         &out,
+		Sleep:       func(time.Duration) {},
 		ExitTimeout: 2 * time.Second,
 	}
 	return d, &out
@@ -59,10 +59,10 @@ func suspendFixture(t *testing.T, f *tmuxctl.Fake, claudeExits bool) (SuspendDep
 func suspendFake() *tmuxctl.Fake {
 	return &tmuxctl.Fake{
 		Replies: map[string][]string{
-			"list-panes -t \"=default:1\" -F \"#{pane_id}\t#{pane_pid}\"":      {"%5\t100"},
+			"list-panes -t \"=default:1\" -F \"#{pane_id}\t#{pane_pid}\"":         {"%5\t100"},
 			"list-windows -t \"=default\" -F \"#{window_index}\t#{window_name}\"": {"0\th", "1\trcfiles"},
-			"capture-pane -epJ -S - -t \"%5\"":                               {"old console line 1", "old console line 2"},
-			"capture-pane -p -t \"%5\"":                                      screenEmptyPrompt,
+			"capture-pane -epJ -S - -t \"%5\"":                                    {"old console line 1", "old console line 2"},
+			"capture-pane -p -t \"%5\"":                                           screenEmptyPrompt,
 		},
 		Default: []string{},
 	}

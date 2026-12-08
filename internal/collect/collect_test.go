@@ -32,7 +32,7 @@ func fakeServer() *tmuxctl.Fake {
 func TestCollectBuildsSnapshot(t *testing.T) {
 	f := fakeServer()
 	tb, _ := procs.Scan("../procs/testdata/proc")
-	c := &Collector{T: f, Procs: tb, Reg: procs.ClaudeRegistry{Dir: "../procs/testdata/sessions"},
+	c := &Collector{T: f, Procs: tb, Reg: procs.ClaudeRegistry{Home: "../procs/testdata/home"},
 		Allowlist: procs.DefaultAllowlist, Host: "ten64", Now: func() time.Time { return time.Unix(100, 0).UTC() }}
 	snap, contents, _, err := c.Collect(context.Background())
 	if err != nil {
@@ -74,7 +74,7 @@ func TestCollectBuildsSnapshot(t *testing.T) {
 
 func newCollector(f *tmuxctl.Fake) *Collector {
 	tb, _ := procs.Scan("../procs/testdata/proc")
-	return &Collector{T: f, Procs: tb, Reg: procs.ClaudeRegistry{Dir: "../procs/testdata/sessions"},
+	return &Collector{T: f, Procs: tb, Reg: procs.ClaudeRegistry{Home: "../procs/testdata/home"},
 		Allowlist: procs.DefaultAllowlist, Host: "ten64", Now: func() time.Time { return time.Unix(100, 0).UTC() }}
 }
 
@@ -305,7 +305,7 @@ func TestCollectKeepsOneGroupedSessionMember(t *testing.T) {
 		"capture-pane -epJ -S -0 -t %4": {""},
 	}}
 	tb, _ := procs.Scan("../procs/testdata/proc")
-	c := &Collector{T: f, Procs: tb, Reg: procs.ClaudeRegistry{Dir: "../procs/testdata/sessions"},
+	c := &Collector{T: f, Procs: tb, Reg: procs.ClaudeRegistry{Home: "../procs/testdata/home"},
 		Allowlist: procs.DefaultAllowlist, Host: "h", Now: func() time.Time { return time.Unix(100, 0).UTC() }}
 	snap, _, _, err := c.Collect(context.Background())
 	if err != nil {

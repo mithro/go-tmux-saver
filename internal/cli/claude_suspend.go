@@ -402,7 +402,7 @@ func init() {
 		}
 		home, _ := os.UserHomeDir()
 		d := SuspendDeps{
-			T: tr, Reg: procs.ClaudeRegistry{Dir: filepath.Join(home, ".claude", "sessions")},
+			T: tr, Reg: procs.ClaudeRegistry{Home: home},
 			Scan:      func() (*procs.Table, error) { return procs.Scan("/proc") },
 			Allowlist: cfg.Allowlist, Exe: exe,
 			SavedDir: filepath.Join(store.Dir, "suspend"),

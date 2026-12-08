@@ -4,7 +4,7 @@ import "testing"
 
 func TestResolve(t *testing.T) {
 	tb, _ := Scan("testdata/proc")
-	reg := ClaudeRegistry{Dir: "testdata/sessions"}
+	reg := ClaudeRegistry{Home: "testdata/home"}
 	r := Resolve(tb, reg, 100, DefaultAllowlist) // bash → claude(registry) → tail
 	if r.Kind != "claude" || r.ClaudeSession != "11111111-2222-3333-4444-555555555555" {
 		t.Fatalf("registry claude: %+v", r)
@@ -41,7 +41,7 @@ func TestResolve(t *testing.T) {
 // cmdline) recovers the real session id.
 func TestResolveStaleRegistryFallsThrough(t *testing.T) {
 	tb, _ := Scan("testdata/proc")
-	reg := ClaudeRegistry{Dir: "testdata/sessions"}
+	reg := ClaudeRegistry{Home: "testdata/home"}
 	r := Resolve(tb, reg, 600, DefaultAllowlist) // bash → claude (stale 601.json, live --resume)
 	if r.Kind != "claude" || r.ClaudeSession != "bbbbbbbb-cccc-dddd-eeee-ffffffffffff" {
 		t.Fatalf("stale registry should fall through to the cmdline --resume rule: %+v", r)
@@ -55,7 +55,7 @@ func TestResolveStaleRegistryFallsThrough(t *testing.T) {
 // to a plain shell.
 func TestResolveBuiltinPlaceholder(t *testing.T) {
 	tb, _ := Scan("testdata/proc")
-	reg := ClaudeRegistry{Dir: "testdata/sessions"}
+	reg := ClaudeRegistry{Home: "testdata/home"}
 	r := Resolve(tb, reg, 700, DefaultAllowlist)
 	if r.Kind != "claude" || r.ClaudeSession != "cccccccc-dddd-eeee-ffff-000000000000" {
 		t.Fatalf("built-in placeholder should resolve as claude: %+v", r)
