@@ -129,25 +129,21 @@ func init() {
 		// `claude-resume <uuid>` — or flags may come first.
 		// Arguments after `--` are the session's own flags (claude-suspend
 		// replays them): they follow `--resume <sid>` when Claude starts.
+		// The two forms are parsed alike: the first argument that is not a
+		// flag is the id, and what follows it is parsed again with the same
+		// flag set, so a claude-resume flag after the id is claude-resume's
+		// and only what follows `--` is the session's.
+		if err := fs.Parse(args); err != nil {
+			return 2
+		}
 		sid := ""
 		var extra []string
-		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-			sid = args[0]
-			if err := fs.Parse(args[1:]); err != nil {
+		if fs.NArg() > 0 {
+			sid = fs.Arg(0)
+			if err := fs.Parse(fs.Args()[1:]); err != nil {
 				return 2
 			}
 			extra = fs.Args()
-		} else {
-			if err := fs.Parse(args); err != nil {
-				return 2
-			}
-			if fs.NArg() > 0 {
-				sid = fs.Arg(0)
-				extra = fs.Args()[1:]
-				if len(extra) > 0 && extra[0] == "--" {
-					extra = extra[1:]
-				}
-			}
 		}
 
 		home, _ := os.UserHomeDir()
@@ -188,7 +184,7 @@ func init() {
 		}
 		path, err := lookPathFn(d.Argv[0])
 		if err != nil {
-			fmt.Fprintln(stderr, "claude-resume: `claude` not found on PATH")
+			fmt.Fprintf(stderr, "claude-resume: `%s` not found on PATH\n", d.Argv[0])
 			return 127
 		}
 		if err := execveFn(path, d.Argv, envWith(os.Environ(), d.Env, d.Unset)); err != nil {

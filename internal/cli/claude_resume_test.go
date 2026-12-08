@@ -13,6 +13,17 @@ import (
 	"github.com/mithro/go-tmux-saver/internal/snapshot"
 )
 
+// hermetic points HOME at an empty directory and leaves CLAUDE_CONFIG_DIR
+// unset, so a claude-resume test never reads the real ~/.claude*.
+func hermetic(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "") // restored on cleanup ...
+	os.Unsetenv("CLAUDE_CONFIG_DIR")  // ... and really unset now
+	return home
+}
+
 // noProfileLookPath finds every program but claude-profile.
 func noProfileLookPath(name string) (string, error) {
 	if name == "claude-profile" {
@@ -25,6 +36,7 @@ func noProfileLookPath(name string) (string, error) {
 // non-tty stdin/stdout (as in a send-keys restore) must resolve straight to
 // exec'ing `claude --resume <sid>` without blocking for a keypress.
 func TestClaudeResumeCLIExecsClaude(t *testing.T) {
+	hermetic(t)
 	var got []string
 	execveFn = func(path string, argv []string, env []string) error {
 		got = argv
@@ -49,6 +61,7 @@ func TestClaudeResumeCLIExecsClaude(t *testing.T) {
 
 // TestClaudeResumeCLIJunkSidPicker: junk id → plain `claude` picker.
 func TestClaudeResumeCLIJunkSidPicker(t *testing.T) {
+	hermetic(t)
 	var got []string
 	execveFn = func(path string, argv []string, env []string) error {
 		got = argv
@@ -70,6 +83,7 @@ func TestClaudeResumeCLIJunkSidPicker(t *testing.T) {
 // (argv0 basename), the binary IS the placeholder — args pass through as
 // the subcommand's own.
 func TestRunMultiCallClaudeResume(t *testing.T) {
+	hermetic(t)
 	var got []string
 	execveFn = func(path string, argv []string, env []string) error {
 		got = argv
@@ -100,6 +114,7 @@ func TestRunMultiCallClaudeResume(t *testing.T) {
 // generated command lines keep the id directly after `claude-resume` so
 // /proc re-detection still matches.
 func TestClaudeResumeSavedOutputFile(t *testing.T) {
+	hermetic(t)
 	execveFn = func(path string, argv []string, env []string) error { return nil }
 	lookPathFn = noProfileLookPath
 	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
@@ -129,6 +144,7 @@ func TestClaudeResumeSavedOutputFile(t *testing.T) {
 // placeholder looks the pane up in the store's last snapshot by session id
 // and prints (the tail of) its saved scrollback; --no-saved suppresses it.
 func TestClaudeResumeSavedOutputFromStore(t *testing.T) {
+	hermetic(t)
 	execveFn = func(path string, argv []string, env []string) error { return nil }
 	lookPathFn = noProfileLookPath
 	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
@@ -177,6 +193,7 @@ func TestClaudeResumeSavedOutputFromStore(t *testing.T) {
 // `claude-resume <sid> --saved-output f --now -- <flags>`; the placeholder
 // must accept --now and pass the flags after `--` on to Claude.
 func TestClaudeResumeAcceptsNow(t *testing.T) {
+	hermetic(t)
 	var got []string
 	execveFn = func(path string, argv []string, env []string) error {
 		got = argv
@@ -201,6 +218,7 @@ func TestClaudeResumeAcceptsNow(t *testing.T) {
 // TestClaudeResumeParsesFlagsAfterDashes: the whole typed line, through
 // claude-profile when it is installed.
 func TestClaudeResumeParsesFlagsAfterDashes(t *testing.T) {
+	hermetic(t)
 	var gotPath string
 	var got, gotEnv []string
 	execveFn = func(path string, argv []string, env []string) error {
@@ -235,6 +253,7 @@ func TestClaudeResumeParsesFlagsAfterDashes(t *testing.T) {
 
 // TestClaudeResumeFlagsFirstExtra: flags may precede the session id.
 func TestClaudeResumeFlagsFirstExtra(t *testing.T) {
+	hermetic(t)
 	var got []string
 	execveFn = func(path string, argv []string, env []string) error { got = argv; return nil }
 	lookPathFn = noProfileLookPath
@@ -247,6 +266,59 @@ func TestClaudeResumeFlagsFirstExtra(t *testing.T) {
 	}
 	if want := []string{"claude", "--resume", sid, "--model", "opus"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("exec argv = %q, want %q", got, want)
+	}
+}
+
+// TestClaudeResumeFlagsFirstSameAsSidFirst: the flags-first form behaves
+// like the generated one: flags after the id are claude-resume's own, and
+// the session's flags follow `--`.
+func TestClaudeResumeFlagsFirstSameAsSidFirst(t *testing.T) {
+	hermetic(t)
+	lookPathFn = noProfileLookPath
+	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
+
+	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	var runs [][]string
+	var outs []string
+	for _, args := range [][]string{
+		{"claude-resume", sid, "--no-saved", "--now", "--", "--model", "opus"},
+		{"claude-resume", "--no-saved", sid, "--now", "--", "--model", "opus"},
+	} {
+		var got []string
+		execveFn = func(path string, argv []string, env []string) error { got = argv; return nil }
+		var out, errb bytes.Buffer
+		if code := Run(args, &out, &errb); code != 0 {
+			t.Fatalf("%v: exit %d; stderr=%q", args, code, errb.String())
+		}
+		runs = append(runs, got)
+		outs = append(outs, out.String())
+	}
+	if want := []string{"claude", "--resume", sid, "--model", "opus"}; !reflect.DeepEqual(runs[0], want) || !reflect.DeepEqual(runs[1], want) {
+		t.Fatalf("argv = %q and %q, want both %q", runs[0], runs[1], want)
+	}
+	if outs[0] != outs[1] {
+		t.Fatalf("output differs:\n%q\n%q", outs[0], outs[1])
+	}
+}
+
+// TestClaudeResumeNotFoundNamesProgram: the message names the program that
+// was looked up (claude-profile when it is installed), not always claude.
+func TestClaudeResumeNotFoundNamesProgram(t *testing.T) {
+	hermetic(t)
+	execveFn = func(path string, argv []string, env []string) error { t.Fatal("exec"); return nil }
+	calls := 0
+	lookPathFn = func(name string) (string, error) {
+		calls++
+		if calls == 1 { // claude-profile is on PATH when asked about ...
+			return "/stub/" + name, nil
+		}
+		return "", errors.New("gone") // ... and gone when it is run
+	}
+	t.Cleanup(func() { execveFn, lookPathFn = nil, nil })
+	var out, errb bytes.Buffer
+	code := Run([]string{"claude-resume", "--no-saved", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}, &out, &errb)
+	if code != 127 || !strings.Contains(errb.String(), "`claude-profile` not found on PATH") {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
 	}
 }
 
