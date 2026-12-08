@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var uuidRe = regexp.MustCompile(`\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z`)
@@ -26,19 +27,27 @@ func Munge(path string) string {
 }
 
 // FindTranscriptIn locates <configDir>/projects/<munged-cwd>/<sid>.jsonl in
-// the first of configDirs that holds it (by glob, so the possibly-worktree
-// launch directory need not be known), and returns the transcript with the
-// config directory it was found in. Each Claude config directory (~/.claude,
-// ~/.claude-work, …) keeps its own projects, so a session belongs to one.
-// Both are "" when none holds it.
+// configDirs (by glob, so the possibly-worktree launch directory need not be
+// known), and returns the transcript with the config directory it was found
+// in. Each Claude config directory (~/.claude, ~/.claude-work, …) keeps its
+// own projects, so a session belongs to one; when more than one holds it
+// (a copy, or a session moved between profiles) the transcript modified most
+// recently wins, the first listed on a tie. Both are "" when none holds it.
 func FindTranscriptIn(configDirs []string, sid string) (transcript, configDir string) {
+	var newest time.Time
 	for _, dir := range configDirs {
 		hits, _ := filepath.Glob(filepath.Join(dir, "projects", "*", sid+".jsonl"))
-		if len(hits) > 0 {
-			return hits[0], dir
+		for _, h := range hits {
+			fi, err := os.Stat(h)
+			if err != nil {
+				continue
+			}
+			if transcript == "" || fi.ModTime().After(newest) {
+				transcript, configDir, newest = h, dir, fi.ModTime()
+			}
 		}
 	}
-	return "", ""
+	return transcript, configDir
 }
 
 // Meta is the short human context pulled from a session transcript.

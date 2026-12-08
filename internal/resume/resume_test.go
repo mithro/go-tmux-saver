@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const sid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -288,6 +289,28 @@ func TestFindTranscriptInProfiles(t *testing.T) {
 	}
 	if tr, dir := FindTranscriptIn(dirs, "other"); tr != "" || dir != "" {
 		t.Fatalf("missing session found %q in %q", tr, dir)
+	}
+}
+
+func TestFindTranscriptInNewestWins(t *testing.T) {
+	home := t.TempDir()
+	older := writeTranscriptIn(t, filepath.Join(home, ".claude"), "/x", `{"type":"user"}`)
+	newer := writeTranscriptIn(t, filepath.Join(home, ".claude-work"), "/x", `{"type":"user"}`)
+	for _, c := range []struct {
+		dir string
+		at  time.Time
+	}{{older, time.Unix(1000, 0)}, {newer, time.Unix(2000, 0)}} {
+		f := filepath.Join(c.dir, "projects", "-x", sid+".jsonl")
+		if err := os.Chtimes(f, c.at, c.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Sorted order puts ~/.claude first; the later-modified transcript is
+	// the one the session was last used in.
+	for _, dirs := range [][]string{{older, newer}, {newer, older}} {
+		if _, dir := FindTranscriptIn(dirs, sid); dir != newer {
+			t.Fatalf("FindTranscriptIn(%q) chose %q, want %q", dirs, dir, newer)
+		}
 	}
 }
 
