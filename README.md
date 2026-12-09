@@ -111,10 +111,10 @@ split. Off by default; normal output is unchanged.
   the session's flags) — or, with `--all --idle-for 48h`, every session idle
   that long. `claude-suspend --pane %5 [--json] [--restart]` handles one pane
   and reports in JSON for other tools.
-  `setup` manages `~/bin/claude-resume` as a symlink to the binary so the
-  historical name keeps working with no external script. Full details,
-  target forms, the symlink's strict replace-only-known rules, worktree
-  behaviour and screenshots: **[docs/claude-integration.md](docs/claude-integration.md)**.
+  `setup` manages `~/bin/claude-resume` and `~/bin/claude-suspend` as
+  symlinks to the binary, so both names work as commands with no external
+  script. Full details, target forms, the symlinks' strict
+  replace-only-known rules, worktree behaviour and screenshots: **[docs/claude-integration.md](docs/claude-integration.md)**.
 
 - **`status`** — last save time, recent events, timer state, data dir.
   ```sh

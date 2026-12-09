@@ -30,8 +30,10 @@ type Drift struct {
 // verify, then the drop-in, then key bindings).
 func Validate(env Env, files []Managed) []Drift {
 	var drifts []Drift
-	if d, ok := ClaudeResumeDrift(env); ok {
-		drifts = append(drifts, d)
+	for _, l := range managedLinks {
+		if d, ok := l.drift(env); ok {
+			drifts = append(drifts, d)
+		}
 	}
 
 	for _, f := range files {
