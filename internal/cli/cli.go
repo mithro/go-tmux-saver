@@ -35,9 +35,9 @@ func usage(w io.Writer) {
 }
 
 // RunMultiCall dispatches by the invoked name first (busybox-style):
-// installed as a `claude-resume` symlink (setup manages ~/bin/claude-resume
-// → this binary), the binary IS the placeholder — argv becomes
-// `claude-resume <args...>` — otherwise it behaves exactly like Run.
+// installed as a `claude-resume` or `claude-suspend` symlink (setup manages
+// ~/bin/claude-resume and ~/bin/claude-suspend → this binary), argv becomes
+// `<name> <args...>` — otherwise it behaves exactly like Run.
 func RunMultiCall(argv0 string, args []string, stdout, stderr io.Writer) int {
 	switch filepath.Base(argv0) {
 	case "claude-resume", "claude-suspend":

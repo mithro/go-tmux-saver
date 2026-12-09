@@ -25,6 +25,11 @@ type Env struct {
 	// link management (older tests, `setup generate`). See
 	// EnsureClaudeResumeLink for the strict replace-only-known rules.
 	ClaudeResumeLink string
+	// ClaudeSuspendLink is the path setup manages as a symlink to Binary
+	// (normally ~/bin/claude-suspend), so `claude-suspend` runs as a
+	// command of its own. Empty disables it. Same rules as
+	// ClaudeResumeLink, without a known predecessor script.
+	ClaudeSuspendLink string
 	// Binary is this executable's resolved path — the symlink target.
 	Binary string
 }

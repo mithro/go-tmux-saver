@@ -41,9 +41,18 @@ var claudeResumeLink = managedLink{
 	knownSHA256: knownClaudeResumeSHA256,
 }
 
+// claudeSuspendLink manages env.ClaudeSuspendLink (normally
+// ~/bin/claude-suspend). There is no known predecessor script, so only an
+// absent path, a broken symlink or a symlink to an old go-tmux-saver
+// binary is replaced.
+var claudeSuspendLink = managedLink{
+	name: "claude-suspend",
+	path: func(env Env) string { return env.ClaudeSuspendLink },
+}
+
 // managedLinks is every link setup install/update/validate manage, in the
 // order they are reported.
-var managedLinks = []managedLink{claudeResumeLink}
+var managedLinks = []managedLink{claudeResumeLink, claudeSuspendLink}
 
 // linkAction is what ensure decided about a managed link's path.
 type linkAction int
@@ -186,4 +195,17 @@ func EnsureClaudeResumeLink(env Env, dryRun bool) (changed bool, note string, er
 // EnsureClaudeResumeLink would change it (see managedLink.drift).
 func ClaudeResumeDrift(env Env) (Drift, bool) {
 	return claudeResumeLink.drift(env)
+}
+
+// EnsureClaudeSuspendLink makes env.ClaudeSuspendLink a symlink to
+// env.Binary when the path is absent or holds a replaceable predecessor,
+// and leaves anything unknown strictly alone (see managedLink.ensure).
+func EnsureClaudeSuspendLink(env Env, dryRun bool) (changed bool, note string, err error) {
+	return claudeSuspendLink.ensure(env, dryRun)
+}
+
+// ClaudeSuspendDrift reports env.ClaudeSuspendLink as a Drift when
+// EnsureClaudeSuspendLink would change it (see managedLink.drift).
+func ClaudeSuspendDrift(env Env) (Drift, bool) {
+	return claudeSuspendLink.drift(env)
 }

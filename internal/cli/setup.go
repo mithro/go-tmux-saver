@@ -103,10 +103,12 @@ func realSetupEnv(cfg config.Config, stdout io.Writer) setup.Env {
 		TmuxBindings: realTmuxBindings(cfg),
 		Stdout:       stdout,
 	}
-	// Best-effort: without a resolvable home/binary the link simply isn't
-	// managed (EnsureClaudeResumeLink no-ops with a note).
+	// Best-effort: without a resolvable home/binary the links simply aren't
+	// managed (EnsureClaudeResumeLink/EnsureClaudeSuspendLink no-op with a
+	// note).
 	if home, err := os.UserHomeDir(); err == nil {
 		env.ClaudeResumeLink = filepath.Join(home, "bin", "claude-resume")
+		env.ClaudeSuspendLink = filepath.Join(home, "bin", "claude-suspend")
 	}
 	if bin, err := resolveBinary(); err == nil {
 		env.Binary = bin
