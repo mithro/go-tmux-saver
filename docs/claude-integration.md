@@ -204,17 +204,22 @@ dialog shows up as a failure exactly as a real run would treat it. One
 known gap: a `claude --worktree` session stops at the keep/remove-worktree
 dialog after `/exit` and times out, leaving the pane mid-dialog (#43).
 
-## The ~/bin/claude-resume symlink
+## The ~/bin/claude-resume and ~/bin/claude-suspend symlinks
 
-`setup install`/`update` manage `~/bin/claude-resume` as a symlink to the
-binary (busybox-style: invoked by that name, the binary *is* the
-placeholder), so restores from historical tmux-resurrect saves and muscle
-memory keep working with no external script. Replacement is strictly
-limited to known predecessors — an absent path, a broken symlink, a
-symlink to an old go-tmux-saver binary, or the known rcfiles
-claude-resume script (by content checksum). Anything else at that path is
-left untouched and reported, and deliberately never counted as validate
-drift.
+`setup install`/`update` manage `~/bin/claude-resume` and
+`~/bin/claude-suspend` as symlinks to the binary (busybox-style: invoked
+by either name, the binary runs that subcommand), so restores from
+historical tmux-resurrect saves and muscle memory keep working, and
+`claude-suspend` runs as a command of its own, with no external script.
+`setup validate` reports a link that `update` would create or repair as
+drift (`claude-resume-link` / `claude-suspend-link`).
+
+Replacement is strictly limited to known predecessors — an absent path, a
+broken symlink, a symlink to an old go-tmux-saver binary, or (for
+`claude-resume` only) the known rcfiles claude-resume script, by content
+checksum. `claude-suspend` has no predecessor script. Anything else at
+either path is left untouched and reported, and deliberately never
+counted as validate drift.
 
 ## Configuration
 
