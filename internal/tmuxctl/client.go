@@ -45,9 +45,10 @@ var _ Transport = (*Client)(nil)
 // callers must Dial a new one.
 var ErrDesynced = errors.New("control connection desynchronised after a cancelled command; dial again")
 
-// Dial starts `tmux -L socket -C attach-session -f no-output -t session` and
+// Dial starts `tmux -L socket -C attach-session -E -f no-output -t session` and
 // consumes the initial attach block. `-f no-output` stops pane output
-// notifications flooding the connection.
+// notifications flooding the connection; `-E` keeps this process's environment
+// (DISPLAY, SSH_AUTH_SOCK, …: update-environment) out of the session.
 //
 // tmux's own stderr is captured and, if the initial attach block cannot be
 // read, folded into the returned error so callers can see why the connection
@@ -64,7 +65,7 @@ func Dial(ctx context.Context, socket, session string) (*Client, error) {
 		return nil, fmt.Errorf("no server running on socket %s: %s", socket, msg)
 	}
 	defer trace.Time("dial.attach")()
-	cmd := exec.Command("tmux", "-L", socket, "-C", "attach-session", "-f", "no-output", "-t", session)
+	cmd := exec.Command("tmux", "-L", socket, "-C", "attach-session", "-E", "-f", "no-output", "-t", session)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -105,9 +106,23 @@ func Dial(ctx context.Context, socket, session string) (*Client, error) {
 	return c, nil
 }
 
-// socketPath returns the filesystem path of the socket tmux -L <name> uses:
+// FirstSession is the ID ($N) of the first session the server on socket lists.
+// It asks with a plain client, which starts no server and attaches to nothing.
+func FirstSession(ctx context.Context, socket string) (string, error) {
+	out, err := exec.CommandContext(ctx, "tmux", "-L", socket, "list-sessions", "-F", "#{session_id}").CombinedOutput()
+	id, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	if err != nil {
+		return "", fmt.Errorf("list-sessions on socket %s: %w: %s", socket, err, id)
+	}
+	if !strings.HasPrefix(id, "$") {
+		return "", fmt.Errorf("list-sessions on socket %s: no session in %q", socket, id)
+	}
+	return id, nil
+}
+
+// SocketPath returns the filesystem path of the socket tmux -L <name> uses:
 // $TMUX_TMPDIR (or /tmp) / tmux-<uid> / <name>.
-func socketPath(name string) string {
+func SocketPath(name string) string {
 	dir := os.Getenv("TMUX_TMPDIR")
 	if dir == "" {
 		dir = "/tmp"
@@ -129,7 +144,7 @@ func socketPath(name string) string {
 // `has-session` (a plain, non-control client that never starts a server as
 // a side effect, unlike `-C attach-session`) and matching tmux's text.
 func noServerRunning(ctx context.Context, socket, session string) (msg string, ok bool) {
-	path := socketPath(socket)
+	path := SocketPath(socket)
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Sprintf("socket %s does not exist", path), true

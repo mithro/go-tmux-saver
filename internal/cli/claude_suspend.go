@@ -489,17 +489,48 @@ func runSuspend(ctx context.Context, d SuspendDeps, sessArg, winArg string, all 
 }
 
 // currentSession names the tmux session hosting this process's pane
-// ($TMUX_PANE), for the session-less argument form.
-func currentSession(ctx context.Context, t tmuxctl.Transport) (string, error) {
+// ($TMUX_PANE), for the session-less argument form, once onOwnServer has
+// accepted the server t talks to.
+func currentSession(ctx context.Context, t tmuxctl.Transport, socket string) (string, error) {
 	pane := os.Getenv("TMUX_PANE")
-	if pane == "" {
-		return "", fmt.Errorf("not inside tmux ($TMUX_PANE unset) — name the session: claude-suspend <session> <window>")
-	}
 	lines, err := t.Run(ctx, fmt.Sprintf("display-message -p -t %s \"#{session_name}\"", tmuxctl.Quote(pane)))
-	if err != nil || len(lines) == 0 {
-		return "", fmt.Errorf("resolve current session: %v", err)
+	if err != nil {
+		return "", fmt.Errorf("resolve current session: %w", err)
+	}
+	// tmux answers for a pane that has gone with an empty line, and an empty
+	// session name would mean the one our client is attached to.
+	if len(lines) == 0 || lines[0] == "" {
+		return "", fmt.Errorf("resolve current session: no pane %s on tmux server %s", pane, socket)
 	}
 	return lines[0], nil
+}
+
+// onOwnServer is an error unless this process's pane is on the tmux server
+// with that socket name: pane IDs are unique within one server only, so on
+// any other server $TMUX_PANE is an unrelated pane, and its session not one
+// to exit Claude in.
+func onOwnServer(socket string) error {
+	const name = "name the session: claude-suspend <session> <window>"
+	for _, v := range []string{"TMUX_PANE", "TMUX"} {
+		if os.Getenv(v) == "" {
+			return fmt.Errorf("not inside tmux ($%s unset) — %s", v, name)
+		}
+	}
+	if own, _, _ := strings.Cut(os.Getenv("TMUX"), ","); !sameFile(own, tmuxctl.SocketPath(socket)) {
+		return fmt.Errorf("this pane is in another tmux server than %s — %s", socket, name)
+	}
+	return nil
+}
+
+// sameFile reports whether two paths name one file that exists, links
+// followed.
+func sameFile(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ai, aerr := os.Stat(a)
+	bi, berr := os.Stat(b)
+	return aerr == nil && berr == nil && os.SameFile(ai, bi)
 }
 
 func init() {
@@ -538,7 +569,20 @@ func init() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		tr, err := openTransport(ctx, cfg)
+		// Where the target is named, any session will do to connect through.
+		// A window alone means the session this pane is in, and attaching to
+		// another one can change tmux's answer to that (a window linked into
+		// both): there it is the seed session or nothing. A window linked into
+		// the seed session itself can still be answered wrongly.
+		open := openAnyTransport
+		if len(pos) == 1 && !*all {
+			if err := onOwnServer(cfg.Socket); err != nil {
+				fmt.Fprintln(stderr, "claude-suspend:", err)
+				return 2
+			}
+			open = openTransport
+		}
+		tr, err := open(ctx, cfg)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -550,7 +594,7 @@ func init() {
 		case 1:
 			winArg = pos[0]
 			if !*all && *pane == "" {
-				if sessArg, err = currentSession(ctx, tr); err != nil {
+				if sessArg, err = currentSession(ctx, tr, cfg.Socket); err != nil {
 					fmt.Fprintln(stderr, "claude-suspend:", err)
 					return 2
 				}
