@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,6 +198,37 @@ func fsyncDir(dir string) error {
 	return err
 }
 
+// maxCollisionSuffix bounds how many suffixed names commit tries before it
+// gives up. In practice one attempt is enough: a second collision means
+// dozens of saves share one timestamp.
+const maxCollisionSuffix = 100
+
+// commit renames the staged tree to name, and on a name collision to
+// name-2, name-3 … instead of failing. It returns the final path and the
+// name that was actually used (the caller keeps `last` in step).
+//
+// Issue #62: a host with no RTC stamps its first saves with the same fallback
+// time on every boot, so a save can compute a name an earlier boot already
+// used. os.Rename refuses to replace an existing directory, which kept the
+// old snapshot but lost the new state entirely.
+func (s *Store) commit(tmp, name string) (string, string, error) {
+	for i := 1; i <= maxCollisionSuffix; i++ {
+		cand := name
+		if i > 1 {
+			cand = fmt.Sprintf("%s-%d", name, i)
+		}
+		final := filepath.Join(s.Dir, cand)
+		err := os.Rename(tmp, final)
+		if err == nil {
+			return final, cand, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", "", err
+		}
+	}
+	return "", "", fmt.Errorf("snapshot: no free name for %s: %w", name, fs.ErrExist)
+}
+
 func (st *Staged) Promote() (string, error) {
 	// Issue #7: make the staged tree's directory entries durable before it
 	// is renamed into place, and the renames themselves durable after —
@@ -208,10 +240,13 @@ func (st *Staged) Promote() (string, error) {
 	if err := fsyncDir(st.tmpDir); err != nil {
 		return "", err
 	}
-	final := filepath.Join(st.store.Dir, st.name)
-	if err := os.Rename(st.tmpDir, final); err != nil {
+	final, name, err := st.store.commit(st.tmpDir, st.name)
+	if err != nil {
 		return "", err
 	}
+	// A collision-suffixed name is what `last` must point at, and what
+	// Prune and Newest will see on disk.
+	st.name = name
 	link := filepath.Join(st.store.Dir, "last")
 	tmpLink := link + ".tmp"
 	os.Remove(tmpLink)
