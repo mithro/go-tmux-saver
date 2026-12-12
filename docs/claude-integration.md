@@ -141,19 +141,24 @@ claude-suspend --pane %5    # exactly one pane, wherever it is
 
 With `--pane` a pane that runs no Claude is reported rather than skipped
 silently (`no Claude in the pane`), and so is one already at the placeholder
-(`already suspended`). `--pane` takes no window argument and no `--all`
-(usage error, exit 2).
+(`already suspended`). A number is a window's index and nothing else: where
+there is no window 5, `5` is an error, not a window whose name starts with it.
+
+`--pane`, `--all` and a window are three ways to name the target: more than one
+of them is a usage error (exit 2). So are an empty session or window name or an
+empty flag, which a failed `$(…)` in a script gives, and a negative window index.
 
 `--socket NAME` picks another tmux server (`tmux -L NAME`). With `--pane`,
 `--all` or a session and a window, the server needs no session named like the
 config's `seed_session`: without one, `claude-suspend` attaches to the first
 session there is to send its commands, which clears the alert flags of that
 session's current window, in a dry run too. The form with a window alone means
-the session you are in: it needs the `seed_session`, and on another server than
-the one you are in it is refused (exit 2). Name the session too if the window is
-linked into several sessions, if tmux has been restarted since this shell
-started, or from a `run-shell` key binding: the session found can then be
-another one.
+the session you are in: it needs the `seed_session` (or, as tmux matches names, a
+session whose name starts with it), and on another server than the one you are in
+it is refused (exit 2). Name the session too if the window is linked into several
+sessions, if tmux has been restarted since this shell started, or from a
+`run-shell` or `display-popup` key binding: the session found can then be another
+one.
 
 ### Output for other tools: `--json`, `--restart`
 
