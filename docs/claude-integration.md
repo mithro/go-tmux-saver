@@ -146,7 +146,10 @@ silently (`no Claude in the pane`), and so is one already at the placeholder
 
 `--socket NAME` picks another tmux server (`tmux -L NAME`). The server needs no
 session named like the config's `seed_session`: without one, `claude-suspend`
-sends its commands through the first session there is.
+sends its commands through the first session there is. The form with a window
+alone means the session you are in, so it works only on the server you are in;
+on another one it is refused (exit 2): name the session too, or use `--pane` or
+`--all`.
 
 ### Output for other tools: `--json`, `--restart`
 

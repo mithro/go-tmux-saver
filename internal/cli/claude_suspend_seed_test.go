@@ -2,10 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/mithro/go-tmux-saver/internal/config"
 	"github.com/mithro/go-tmux-saver/internal/tmuxctl"
 )
 
@@ -39,5 +42,55 @@ func TestClaudeSuspendNoServer(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := Run([]string{"claude-suspend", "--pane", "%0", "--json", "--config", cfgFile, "--data-dir", t.TempDir()}, &out, &errb); code != 1 || !strings.Contains(errb.String(), ErrNoServer.Error()) {
 		t.Errorf("exit %d; stdout=%q stderr=%q", code, out.String(), errb.String())
+	}
+}
+
+// TestClaudeSuspendNoSessionOnAnotherServer: the session-less form means the
+// session this process's pane is in, and pane IDs are only unique within one
+// server: on another server $TMUX_PANE is some unrelated pane, or none, and
+// neither may choose a session to exit Claude in.
+func TestClaudeSuspendNoSessionOnAnotherServer(t *testing.T) {
+	sock := tmuxctl.StartTestServer(t)
+	for _, seed := range []string{"default", "nonexistent-seed"} {
+		cfgFile := writeConfigWithSeed(t, sock, seed)
+		for _, pane := range []string{"%0", "%999"} { // one that is there too, one that is not
+			t.Setenv("TMUX", "/elsewhere/tmux-1000/main,2479,2")
+			t.Setenv("TMUX_PANE", pane)
+			var out, errb bytes.Buffer
+			code := Run([]string{"claude-suspend", "--dry-run", "--config", cfgFile, "--data-dir", t.TempDir(), "0"}, &out, &errb)
+			if code != 2 || !strings.Contains(errb.String(), "another tmux server") {
+				t.Errorf("seed %s, pane %s: exit %d; stdout=%q stderr=%q", seed, pane, code, out.String(), errb.String())
+			}
+		}
+		// On its own server it is the pane's session, and a pane that has
+		// gone is an error, never the session attached to.
+		t.Setenv("TMUX", tmuxctl.SocketPath(sock)+",1,0")
+		for pane, want := range map[string]int{"%0": 0, "%999": 2} {
+			t.Setenv("TMUX_PANE", pane)
+			var out, errb bytes.Buffer
+			if code := Run([]string{"claude-suspend", "--dry-run", "--config", cfgFile, "--data-dir", t.TempDir(), "0"}, &out, &errb); code != want {
+				t.Errorf("seed %s, own server, pane %s: exit %d, want %d; stdout=%q stderr=%q", seed, pane, code, want, out.String(), errb.String())
+			}
+		}
+	}
+}
+
+// TestOpenAnyTransportPrefersTheSeedSession: another session is attached to
+// only when there is no seed session, however the two sort.
+func TestOpenAnyTransportPrefersTheSeedSession(t *testing.T) {
+	sock := tmuxctl.StartTestServer(t)
+	if out, err := exec.Command("tmux", "-L", sock, "new-session", "-d", "-s", "aaa", "tail -f /dev/null").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for seed, want := range map[string]string{"default": "default", "nonexistent-seed": "aaa"} {
+		tr, err := openAnyTransport(context.Background(), config.Config{Socket: sock, SeedSession: seed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines, err := tr.Run(context.Background(), `list-clients -F "#{client_session}"`)
+		tr.Close()
+		if err != nil || len(lines) != 1 || lines[0] != want {
+			t.Errorf("seed %s: attached to %q (%v), want %s", seed, lines, err, want)
+		}
 	}
 }

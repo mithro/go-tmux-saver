@@ -120,9 +120,9 @@ func FirstSession(ctx context.Context, socket string) (string, error) {
 	return id, nil
 }
 
-// socketPath returns the filesystem path of the socket tmux -L <name> uses:
+// SocketPath returns the filesystem path of the socket tmux -L <name> uses:
 // $TMUX_TMPDIR (or /tmp) / tmux-<uid> / <name>.
-func socketPath(name string) string {
+func SocketPath(name string) string {
 	dir := os.Getenv("TMUX_TMPDIR")
 	if dir == "" {
 		dir = "/tmp"
@@ -144,7 +144,7 @@ func socketPath(name string) string {
 // `has-session` (a plain, non-control client that never starts a server as
 // a side effect, unlike `-C attach-session`) and matching tmux's text.
 func noServerRunning(ctx context.Context, socket, session string) (msg string, ok bool) {
-	path := socketPath(socket)
+	path := SocketPath(socket)
 	if _, err := os.Stat(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return fmt.Sprintf("socket %s does not exist", path), true
