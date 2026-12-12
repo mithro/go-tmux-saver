@@ -144,12 +144,13 @@ silently (`no Claude in the pane`), and so is one already at the placeholder
 (`already suspended`). `--pane` takes no window argument and no `--all`
 (usage error, exit 2).
 
-`--socket NAME` picks another tmux server (`tmux -L NAME`). The server needs no
-session named like the config's `seed_session`: without one, `claude-suspend`
-sends its commands through the first session there is. The form with a window
-alone means the session you are in, so it works only on the server you are in;
-on another one it is refused (exit 2): name the session too, or use `--pane` or
-`--all`.
+`--socket NAME` picks another tmux server (`tmux -L NAME`). With `--pane`,
+`--all` or a session and a window, the server needs no session named like the
+config's `seed_session`: without one, `claude-suspend` attaches to the first
+session there is to send its commands, which clears the alert flags of that
+session's current window, in a dry run too. The form with a window alone means
+the session you are in: it needs the `seed_session`, and on another server than
+the one you are in it is refused (exit 2).
 
 ### Output for other tools: `--json`, `--restart`
 
@@ -171,8 +172,8 @@ cannot be listed, a window argument matches nothing), still prints one array
 holding a single `failed` object whose `reason` is the error, and exits 1.
 Its `target` is `""` for `--pane`, `--all` for `--all`, and the window
 argument (`<session>:<window>`) otherwise. A failure before that point
-(config, transport, the claude-suspend binary, `TMUX_PANE` unset, a usage
-error) prints text on stderr and no array. The exit status is as without
+(config, transport, the claude-suspend binary, a window alone where the
+session you are in cannot be told, a usage error) prints text on stderr and no array. The exit status is as without
 `--json`: 1 when any pane failed.
 
 `--restart` makes the typed placeholder carry `--now`, which asks

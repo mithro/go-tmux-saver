@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -65,11 +66,25 @@ func TestClaudeSuspendNoSessionOnAnotherServer(t *testing.T) {
 		// On its own server it is the pane's session, and a pane that has
 		// gone is an error, never the session attached to.
 		t.Setenv("TMUX", tmuxctl.SocketPath(sock)+",1,0")
-		for pane, want := range map[string]int{"%0": 0, "%999": 2} {
+		// Without the seed session that form is refused, as it always was.
+		wants := map[string]int{"%0": 0, "%999": 2}
+		if seed != "default" {
+			wants = map[string]int{"%0": 1, "%999": 1}
+		}
+		for pane, want := range wants {
 			t.Setenv("TMUX_PANE", pane)
 			var out, errb bytes.Buffer
 			if code := Run([]string{"claude-suspend", "--dry-run", "--config", cfgFile, "--data-dir", t.TempDir(), "0"}, &out, &errb); code != want {
 				t.Errorf("seed %s, own server, pane %s: exit %d, want %d; stdout=%q stderr=%q", seed, pane, code, want, out.String(), errb.String())
+			}
+		}
+		for _, unset := range []string{"TMUX", "TMUX_PANE"} {
+			t.Setenv("TMUX", tmuxctl.SocketPath(sock)+",1,0")
+			t.Setenv("TMUX_PANE", "%0")
+			os.Unsetenv(unset)
+			var out, errb bytes.Buffer
+			if code := Run([]string{"claude-suspend", "--dry-run", "--config", cfgFile, "--data-dir", t.TempDir(), "0"}, &out, &errb); code != 2 || !strings.Contains(errb.String(), "$"+unset+" unset") {
+				t.Errorf("seed %s, %s unset: exit %d; stderr=%q", seed, unset, code, errb.String())
 			}
 		}
 	}
