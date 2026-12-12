@@ -71,8 +71,9 @@ type SuspendResult struct {
 // reporter prints each result as a text line as it happens (unless the run
 // is --json) and keeps them all for the JSON array and the counts.
 type reporter struct {
-	d  SuspendDeps
-	rs []SuspendResult
+	seen map[string]bool // the panes suspendWindow has dealt with
+	d    SuspendDeps
+	rs   []SuspendResult
 }
 
 func (r *reporter) add(res SuspendResult) {
@@ -303,7 +304,8 @@ func suspendPane(ctx context.Context, d SuspendDeps, paneID string, sid string, 
 
 // windowPanes lists (paneID, panePID) for one window target. The "=" before
 // the index keeps tmux from taking it for the start of a window's name when
-// the window has gone.
+// the window has gone since it was looked up (a window named exactly that
+// number would still be taken).
 func windowPanes(ctx context.Context, t tmuxctl.Transport, sess string, winIdx int) ([][2]string, error) {
 	lines, err := t.Run(ctx, fmt.Sprintf("list-panes -t %s -F \"#{pane_id}\t#{pane_pid}\"", tmuxctl.Quote(fmt.Sprintf("=%s:=%d", sess, winIdx))))
 	if err != nil {
@@ -390,7 +392,11 @@ func suspendOne(ctx context.Context, d SuspendDeps, tb *procs.Table, sess string
 	return res, true
 }
 
-// suspendWindow suspends every Claude pane in one window.
+// suspendWindow suspends every Claude pane in one window. A window linked
+// into several sessions, or twice into one, comes up more than once in a run:
+// its panes are dealt with the first time only. The process table is from
+// before the run, so a pane already suspended would look as if its Claude
+// still ran, and the /exit and Enter would start it again.
 func suspendWindow(ctx context.Context, d SuspendDeps, rep *reporter, tb *procs.Table, sess string, winIdx int) {
 	panes, err := windowPanes(ctx, d.T, sess, winIdx)
 	if err != nil {
@@ -399,9 +405,13 @@ func suspendWindow(ctx context.Context, d SuspendDeps, rep *reporter, tb *procs.
 	}
 	for _, p := range panes {
 		panePID, err := strconv.Atoi(p[1])
-		if err != nil {
+		if err != nil || rep.seen[p[0]] {
 			continue
 		}
+		if rep.seen == nil {
+			rep.seen = map[string]bool{}
+		}
+		rep.seen[p[0]] = true
 		if res, ok := suspendOne(ctx, d, tb, sess, winIdx, p[0], panePID, false); ok {
 			rep.add(res)
 		}

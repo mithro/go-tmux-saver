@@ -364,6 +364,34 @@ func TestRunSuspendAll(t *testing.T) {
 	}
 }
 
+// TestRunSuspendLinkedWindowOnce: a window linked into two sessions, or twice
+// into one, is one pane to suspend: a second /exit and Enter would go to the
+// placeholder and start its Claude again.
+func TestRunSuspendLinkedWindowOnce(t *testing.T) {
+	const panes = "\" -F \"#{pane_id}\t#{pane_pid}\""
+	for name, c := range map[string]struct {
+		sess, win string
+		all       bool
+	}{"two sessions": {all: true}, "twice in one": {sess: "default", win: "rcfiles"}} {
+		f := suspendFake()
+		f.Replies[`list-windows -a -F "#{session_name}\t#{window_index}\t#{window_name}\t#{session_grouped}\t#{session_group}"`] = []string{
+			"default\t1\trcfiles\t0\t",
+			"other\t4\trcfiles\t0\t",
+		}
+		f.Replies["list-windows -t \"=default\" -F \"#{window_index}\t#{window_name}\""] = []string{"1\trcfiles", "4\trcfiles"}
+		f.Replies["list-panes -t \"=other:=4"+panes] = []string{"%5\t100"}
+		f.Replies["list-panes -t \"=default:=4"+panes] = []string{"%5\t100"}
+		d, out := suspendFixture(t, f, true)
+		done, failed, err := RunSuspend(context.Background(), d, c.sess, c.win, c.all)
+		if err != nil || done != 1 || failed != 0 {
+			t.Errorf("%s: done=%d failed=%d err=%v; %s", name, done, failed, err, out)
+		}
+		if n := strings.Count(strings.Join(f.Calls, "\n"), "\"/exit\""); n != 1 {
+			t.Errorf("%s: /exit typed %d times", name, n)
+		}
+	}
+}
+
 // copyTree copies a small directory tree (the /proc fixtures).
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
