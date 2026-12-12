@@ -572,7 +572,8 @@ func init() {
 		// Where the target is named, any session will do to connect through.
 		// A window alone means the session this pane is in, and attaching to
 		// another one can change tmux's answer to that (a window linked into
-		// both): there it is the seed session or nothing.
+		// both): there it is the seed session or nothing. A window linked into
+		// the seed session itself can still be answered wrongly.
 		open := openAnyTransport
 		if len(pos) == 1 && !*all {
 			if err := onOwnServer(cfg.Socket); err != nil {
