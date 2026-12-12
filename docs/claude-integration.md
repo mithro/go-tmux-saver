@@ -142,7 +142,8 @@ claude-suspend --pane %5    # exactly one pane, wherever it is
 With `--pane` a pane that runs no Claude is reported rather than skipped
 silently (`no Claude in the pane`), and so is one already at the placeholder
 (`already suspended`). A number is a window's index and nothing else: where
-there is no window 5, `5` is an error, not a window whose name starts with it.
+there is no window 5, `5` is an error, not a window whose name starts with it. A
+window linked into several sessions is suspended, and reported, once.
 
 `--pane`, `--all` and a window are three ways to name the target: more than one
 of them is a usage error (exit 2). So are an empty session or window name or an

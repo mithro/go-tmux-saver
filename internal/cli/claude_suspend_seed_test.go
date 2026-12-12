@@ -130,6 +130,8 @@ func TestClaudeSuspendEmptyFlagsAndMixedTargets(t *testing.T) {
 		{[]string{"--socket", "", "--all"}, "--socket is empty"},
 		{[]string{"--pane", "", "0"}, "--pane is empty"},
 		{[]string{"--pane=", "--all"}, "--pane is empty"},
+		{[]string{"--data-dir", "", "--all"}, "--data-dir is empty"},
+		{[]string{"--config", "", "--all"}, "--config is empty"},
 		{[]string{"--all", "0"}, "usage:"},
 		{[]string{"--all", "default", "0"}, "usage:"},
 	} {
