@@ -4,12 +4,27 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
+// snapTime reads the snapshot time from a directory name. A name whose time
+// was already taken gets a numeric suffix ("snap-<ts>-2", issue #62); the
+// suffix is ignored here so retention still counts those snapshots — a name
+// this function rejected would be invisible to listSnaps and never pruned.
 func snapTime(name string) (time.Time, bool) {
-	t, err := time.Parse(dirTimeFormat, strings.TrimPrefix(name, "snap-"))
+	rest := strings.TrimPrefix(name, "snap-")
+	if len(rest) > len(dirTimeFormat) {
+		if rest[len(dirTimeFormat)] != '-' {
+			return time.Time{}, false
+		}
+		if _, err := strconv.Atoi(rest[len(dirTimeFormat)+1:]); err != nil {
+			return time.Time{}, false
+		}
+		rest = rest[:len(dirTimeFormat)]
+	}
+	t, err := time.Parse(dirTimeFormat, rest)
 	return t, err == nil
 }
 
