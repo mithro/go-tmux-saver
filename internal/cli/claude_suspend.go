@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -522,11 +523,31 @@ func onOwnServer(socket string) error {
 	return nil
 }
 
-// sameFile reports whether two paths name one file that exists, links
-// followed.
+// checkTarget refuses [session] window arguments that name nothing: tmux takes
+// an empty session for the one our client is attached to, and a negative
+// index as counted from the current window.
+func checkTarget(pos []string) error {
+	for _, arg := range pos {
+		if arg == "" {
+			return errors.New("empty session or window name")
+		}
+	}
+	if len(pos) > 0 {
+		if n, err := strconv.Atoi(pos[len(pos)-1]); err == nil && n < 0 {
+			return fmt.Errorf("no window %d", n)
+		}
+	}
+	return nil
+}
+
+// sameFile reports whether two paths are the same, or name one file that
+// exists, links followed.
 func sameFile(a, b string) bool {
 	if a == "" || b == "" {
 		return false
+	}
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
 	}
 	ai, aerr := os.Stat(a)
 	bi, berr := os.Stat(b)
@@ -561,6 +582,10 @@ func init() {
 			fmt.Fprintln(stderr, usage)
 			return 2
 		}
+		if err := checkTarget(pos); err != nil {
+			fmt.Fprintf(stderr, "claude-suspend: %v\n%s\n", err, usage)
+			return 2
+		}
 
 		cfg, store, msg, code := commonSetup(*cfgPath, *socket, *dataDir)
 		if code != 0 {
@@ -572,8 +597,9 @@ func init() {
 		// Where the target is named, any session will do to connect through.
 		// A window alone means the session this pane is in, and attaching to
 		// another one can change tmux's answer to that (a window linked into
-		// both): there it is the seed session or nothing. A window linked into
-		// the seed session itself can still be answered wrongly.
+		// both): there only the configured name will do, which tmux also
+		// matches as the start of a longer one. A window linked into the
+		// session attached to can still be answered wrongly.
 		open := openAnyTransport
 		if len(pos) == 1 && !*all {
 			if err := onOwnServer(cfg.Socket); err != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -33,6 +34,72 @@ func TestClaudeSuspendWithoutSeedSession(t *testing.T) {
 		}
 		if len(got) != 1 || !strings.Contains(got[0].Reason, c.reason) {
 			t.Errorf("pane %s: %+v", c.pane, got)
+		}
+	}
+}
+
+// TestClaudeSuspendNamedWithoutSeedSession: --all and a session with a window
+// name their target too, so they are served by a server without the seed
+// session as well.
+func TestClaudeSuspendNamedWithoutSeedSession(t *testing.T) {
+	sock := tmuxctl.StartTestServer(t)
+	cfgFile := writeConfigWithSeed(t, sock, "nonexistent-seed")
+	for _, target := range [][]string{{"--all"}, {"default", "0"}} {
+		var out, errb bytes.Buffer
+		args := append([]string{"claude-suspend", "--dry-run", "--config", cfgFile, "--data-dir", t.TempDir()}, target...)
+		if code := Run(args, &out, &errb); code != 0 || !strings.Contains(out.String(), "would suspend 0, failed 0") {
+			t.Errorf("%q: exit %d; stdout=%q stderr=%q", target, code, out.String(), errb.String())
+		}
+	}
+}
+
+// TestClaudeSuspendEmptyOrRelativeTarget: tmux reads an empty session as the
+// one our client is attached to, whichever that is, and a negative index as
+// relative to the current window: neither names a session to exit Claude in.
+func TestClaudeSuspendEmptyOrRelativeTarget(t *testing.T) {
+	sock := tmuxctl.StartTestServer(t)
+	t.Setenv("TMUX", tmuxctl.SocketPath(sock)+",1,0")
+	t.Setenv("TMUX_PANE", "%0")
+	for _, seed := range []string{"default", "nonexistent-seed"} {
+		cfgFile := writeConfigWithSeed(t, sock, seed)
+		for _, target := range [][]string{{"", "0"}, {"default", ""}, {""}, {"", ""}, {"default", "-1"}, {"--", "-1"}} {
+			var out, errb bytes.Buffer
+			args := append([]string{"claude-suspend", "--dry-run", "--config", cfgFile, "--data-dir", t.TempDir()}, target...)
+			if code := Run(args, &out, &errb); code != 2 || !strings.Contains(errb.String(), "usage:") {
+				t.Errorf("seed %s, %q: exit %d; stdout=%q stderr=%q", seed, target, code, out.String(), errb.String())
+			}
+		}
+	}
+}
+
+// TestSameFile: a server's socket is the same one through a linked directory,
+// and by name when its file has been removed.
+func TestSameFile(t *testing.T) {
+	dir := t.TempDir()
+	real, link := filepath.Join(dir, "real"), filepath.Join(dir, "link")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"one", "two"} {
+		if err := os.WriteFile(filepath.Join(real, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{filepath.Join(real, "one"), filepath.Join(link, "one"), true},
+		{filepath.Join(real, "one"), filepath.Join(link, "two"), false},
+		{filepath.Join(real, "gone"), real + "//gone", true},
+		{filepath.Join(real, "gone"), filepath.Join(real, "gone2"), false},
+		{"", "", false},
+	} {
+		if got := sameFile(c.a, c.b); got != c.want {
+			t.Errorf("sameFile(%q, %q) = %v, want %v", c.a, c.b, got, c.want)
 		}
 	}
 }
