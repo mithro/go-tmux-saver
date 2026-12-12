@@ -198,3 +198,35 @@ func TestNextSurfacesParseErrDetail(t *testing.T) {
 		t.Fatalf("clean close err = %v, want plain control-connection-closed", err)
 	}
 }
+
+// TestDialLeavesTheSessionsEnvironment: attaching must not copy this
+// process's DISPLAY, SSH_AUTH_SOCK, … into the session (tmux's
+// update-environment does for a plain attach): run over ssh, it would leave
+// the session's next windows without a display and with an agent socket that
+// goes away.
+func TestDialLeavesTheSessionsEnvironment(t *testing.T) {
+	sock := StartTestServer(t)
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", append([]string{"-L", sock}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	tmux("set-environment", "-t", "default", "DISPLAY", ":desktop")
+	tmux("set-environment", "-t", "default", "SSH_AUTH_SOCK", "/desktop/agent")
+	t.Setenv("DISPLAY", ":ssh")
+	t.Setenv("SSH_AUTH_SOCK", "")
+	os.Unsetenv("SSH_AUTH_SOCK")
+	c, err := Dial(context.Background(), sock, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for name, want := range map[string]string{"DISPLAY": "DISPLAY=:desktop", "SSH_AUTH_SOCK": "SSH_AUTH_SOCK=/desktop/agent"} {
+		if got := tmux("show-environment", "-t", "default", name); got != want {
+			t.Errorf("%s in the session: %q, want %q", name, got, want)
+		}
+	}
+}

@@ -45,9 +45,10 @@ var _ Transport = (*Client)(nil)
 // callers must Dial a new one.
 var ErrDesynced = errors.New("control connection desynchronised after a cancelled command; dial again")
 
-// Dial starts `tmux -L socket -C attach-session -f no-output -t session` and
+// Dial starts `tmux -L socket -C attach-session -E -f no-output -t session` and
 // consumes the initial attach block. `-f no-output` stops pane output
-// notifications flooding the connection.
+// notifications flooding the connection; `-E` keeps this process's environment
+// (DISPLAY, SSH_AUTH_SOCK, …: update-environment) out of the session.
 //
 // tmux's own stderr is captured and, if the initial attach block cannot be
 // read, folded into the returned error so callers can see why the connection
@@ -64,7 +65,7 @@ func Dial(ctx context.Context, socket, session string) (*Client, error) {
 		return nil, fmt.Errorf("no server running on socket %s: %s", socket, msg)
 	}
 	defer trace.Time("dial.attach")()
-	cmd := exec.Command("tmux", "-L", socket, "-C", "attach-session", "-f", "no-output", "-t", session)
+	cmd := exec.Command("tmux", "-L", socket, "-C", "attach-session", "-E", "-f", "no-output", "-t", session)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
