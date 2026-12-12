@@ -144,6 +144,10 @@ silently (`no Claude in the pane`), and so is one already at the placeholder
 (`already suspended`). `--pane` takes no window argument and no `--all`
 (usage error, exit 2).
 
+`--socket NAME` picks another tmux server (`tmux -L NAME`). The server needs no
+session named like the config's `seed_session`: without one, `claude-suspend`
+sends its commands through the first session there is.
+
 ### Output for other tools: `--json`, `--restart`
 
 `--json` (with any target form, and with `--dry-run`) prints one JSON array

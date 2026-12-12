@@ -538,7 +538,7 @@ func init() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
-		tr, err := openTransport(ctx, cfg)
+		tr, err := openAnyTransport(ctx, cfg)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1

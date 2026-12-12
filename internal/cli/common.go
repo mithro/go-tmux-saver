@@ -81,6 +81,23 @@ func openTransport(ctx context.Context, cfg config.Config) (tmuxctl.Transport, e
 	return c, nil
 }
 
+// openAnyTransport is openTransport for a command that only needs some session
+// to send its commands through: on a server without the seed session it
+// attaches to the first one there is. The seed session stays the first choice,
+// so nothing is attached to a session someone works in unless it has to be.
+func openAnyTransport(ctx context.Context, cfg config.Config) (tmuxctl.Transport, error) {
+	tr, err := openTransport(ctx, cfg)
+	if !isMissingSeedSession(err) {
+		return tr, err
+	}
+	id, ferr := tmuxctl.FirstSession(ctx, cfg.Socket)
+	if ferr != nil {
+		return nil, fmt.Errorf("%w; and no other session: %v", err, ferr)
+	}
+	cfg.SeedSession = id
+	return openTransport(ctx, cfg)
+}
+
 func isNoServer(err error) bool { return errors.Is(err, ErrNoServer) }
 
 // countClients returns the number of attached tmux clients, excluding the

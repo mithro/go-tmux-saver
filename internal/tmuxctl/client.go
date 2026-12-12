@@ -105,6 +105,20 @@ func Dial(ctx context.Context, socket, session string) (*Client, error) {
 	return c, nil
 }
 
+// FirstSession is the ID ($N) of the first session the server on socket lists.
+// It asks with a plain client, which starts no server and attaches to nothing.
+func FirstSession(ctx context.Context, socket string) (string, error) {
+	out, err := exec.CommandContext(ctx, "tmux", "-L", socket, "list-sessions", "-F", "#{session_id}").CombinedOutput()
+	id, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	if err != nil {
+		return "", fmt.Errorf("list-sessions on socket %s: %w: %s", socket, err, id)
+	}
+	if !strings.HasPrefix(id, "$") {
+		return "", fmt.Errorf("list-sessions on socket %s: no session in %q", socket, id)
+	}
+	return id, nil
+}
+
 // socketPath returns the filesystem path of the socket tmux -L <name> uses:
 // $TMUX_TMPDIR (or /tmp) / tmux-<uid> / <name>.
 func socketPath(name string) string {
