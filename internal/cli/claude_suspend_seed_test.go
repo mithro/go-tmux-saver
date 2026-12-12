@@ -72,6 +72,75 @@ func TestClaudeSuspendEmptyOrRelativeTarget(t *testing.T) {
 	}
 }
 
+// TestClaudeSuspendWindowNumberThatIsNotThere: tmux takes a number that is no
+// window's index for the start of a window's name, so a window that has closed
+// must be an error, never the one window whose name starts with its number.
+func TestClaudeSuspendWindowNumberThatIsNotThere(t *testing.T) {
+	sock := tmuxctl.StartTestServer(t)
+	for _, name := range []string{"2.1.140", "3"} {
+		if out, err := exec.Command("tmux", "-L", sock, "new-window", "-d", "-t", "=default:", "-n", name, "tail -f /dev/null").CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+	} // windows 0, 1 (2.1.140) and 2 (3)
+	if out, err := exec.Command("tmux", "-L", sock, "move-window", "-s", "=default:2", "-t", "=default:7").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	t.Setenv("TMUX", tmuxctl.SocketPath(sock)+",1,0")
+	t.Setenv("TMUX_PANE", "%0")
+	cfgFile := writeConfigWithSeed(t, sock, "default")
+	for _, c := range []struct {
+		target []string
+		code   int
+	}{
+		{[]string{"default", "2"}, 1}, {[]string{"2"}, 1}, // the start of 2.1.140
+		{[]string{"default", "3"}, 1}, // all of a name
+		{[]string{"default", "1"}, 0}, {[]string{"7"}, 0},
+		{[]string{"default", "2.1.140"}, 0},
+	} {
+		var out, errb bytes.Buffer
+		args := append([]string{"claude-suspend", "--dry-run", "--config", cfgFile, "--data-dir", t.TempDir()}, c.target...)
+		code := Run(args, &out, &errb)
+		if code != c.code || code != 0 && !strings.Contains(errb.String(), "no window "+c.target[len(c.target)-1]+" in session") {
+			t.Errorf("%q: exit %d, want %d; stdout=%q stderr=%q", c.target, code, c.code, out.String(), errb.String())
+		}
+	}
+	// The window going between the two questions is not answered by another.
+	tr, err := tmuxctl.Dial(context.Background(), sock, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	if panes, err := windowPanes(context.Background(), tr, "default", 2); err == nil {
+		t.Errorf("panes of a window that is not there: %v", panes)
+	}
+}
+
+// TestClaudeSuspendEmptyFlagsAndMixedTargets: an empty flag is a failed $(…),
+// not one left out, and --all takes no window: each would choose other
+// sessions than were meant.
+func TestClaudeSuspendEmptyFlagsAndMixedTargets(t *testing.T) {
+	sock := tmuxctl.StartTestServer(t)
+	t.Setenv("TMUX", tmuxctl.SocketPath(sock)+",1,0")
+	t.Setenv("TMUX_PANE", "%0")
+	cfgFile := writeConfigWithSeed(t, sock, "default")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--socket", "", "--all"}, "--socket is empty"},
+		{[]string{"--pane", "", "0"}, "--pane is empty"},
+		{[]string{"--pane=", "--all"}, "--pane is empty"},
+		{[]string{"--all", "0"}, "usage:"},
+		{[]string{"--all", "default", "0"}, "usage:"},
+	} {
+		var out, errb bytes.Buffer
+		args := append([]string{"claude-suspend", "--dry-run", "--config", cfgFile, "--data-dir", t.TempDir()}, c.args...)
+		if code := Run(args, &out, &errb); code != 2 || !strings.Contains(errb.String(), c.want) {
+			t.Errorf("%q: exit %d; stdout=%q stderr=%q", c.args, code, out.String(), errb.String())
+		}
+	}
+}
+
 // TestSameFile: a server's socket is the same one through a linked directory,
 // and by name when its file has been removed.
 func TestSameFile(t *testing.T) {

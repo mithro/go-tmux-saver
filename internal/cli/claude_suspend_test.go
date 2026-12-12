@@ -61,7 +61,7 @@ func suspendFixture(t *testing.T, f *tmuxctl.Fake, claudeExits bool) (SuspendDep
 func suspendFake() *tmuxctl.Fake {
 	return &tmuxctl.Fake{
 		Replies: map[string][]string{
-			"list-panes -t \"=default:1\" -F \"#{pane_id}\t#{pane_pid}\"":         {"%5\t100"},
+			"list-panes -t \"=default:=1\" -F \"#{pane_id}\t#{pane_pid}\"":        {"%5\t100"},
 			"list-windows -t \"=default\" -F \"#{window_index}\t#{window_name}\"": {"0\th", "1\trcfiles"},
 			"capture-pane -epJ -S - -t \"%5\"":                                    {"old console line 1", "old console line 2"},
 			"capture-pane -p -t \"%5\"":                                           screenEmptyPrompt,
@@ -355,7 +355,7 @@ func TestRunSuspendAll(t *testing.T) {
 		"default\t0\th\t0\t",
 		"default\t1\trcfiles\t0\t",
 	}
-	f.Replies["list-panes -t \"=default:0\" -F \"#{pane_id}\t#{pane_pid}\""] = []string{"%1\t300"} // ssh pane: skipped
+	f.Replies["list-panes -t \"=default:=0\" -F \"#{pane_id}\t#{pane_pid}\""] = []string{"%1\t300"} // ssh pane: skipped
 	f.Replies[`list-clients -F "#{client_name}"`] = []string{}
 	d, _ := suspendFixture(t, f, true)
 	done, failed, err := RunSuspend(context.Background(), d, "", "", true)
@@ -536,7 +536,7 @@ func TestSuspendRestartAddsNow(t *testing.T) {
 // onePaneFake is a window with two Claude panes: %5 (pid 100) and %6 (600).
 func onePaneFake() *tmuxctl.Fake {
 	f := suspendFake()
-	f.Replies["list-panes -t \"=default:1\" -F \"#{pane_id}\t#{pane_pid}\""] = []string{"%5\t100", "%6\t600"}
+	f.Replies["list-panes -t \"=default:=1\" -F \"#{pane_id}\t#{pane_pid}\""] = []string{"%5\t100", "%6\t600"}
 	f.Replies["capture-pane -p -t \"%6\""] = screenEmptyPrompt
 	f.Replies["capture-pane -epJ -S - -t \"%6\""] = []string{"six"}
 	f.Replies["display-message -p -t \"%6\" \"#{session_name}\t#{window_index}\t#{pane_pid}\""] = []string{"default\t1\t600"}
@@ -657,7 +657,7 @@ func TestSuspendJSONDryRunAndWindow(t *testing.T) {
 
 func TestSuspendJSONEmptyIsArray(t *testing.T) {
 	f := suspendFake()
-	f.Replies["list-panes -t \"=default:1\" -F \"#{pane_id}\t#{pane_pid}\""] = []string{"%1\t300"}
+	f.Replies["list-panes -t \"=default:=1\" -F \"#{pane_id}\t#{pane_pid}\""] = []string{"%1\t300"}
 	d, out := suspendFixture(t, f, true)
 	d.JSON = true
 	if _, _, err := RunSuspend(context.Background(), d, "default", "1", false); err != nil {

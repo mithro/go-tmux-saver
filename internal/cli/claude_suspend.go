@@ -301,9 +301,11 @@ func suspendPane(ctx context.Context, d SuspendDeps, paneID string, sid string, 
 	return nil
 }
 
-// windowPanes lists (paneID, panePID) for one window target.
+// windowPanes lists (paneID, panePID) for one window target. The "=" before
+// the index keeps tmux from taking it for the start of a window's name when
+// the window has gone.
 func windowPanes(ctx context.Context, t tmuxctl.Transport, sess string, winIdx int) ([][2]string, error) {
-	lines, err := t.Run(ctx, fmt.Sprintf("list-panes -t %s -F \"#{pane_id}\t#{pane_pid}\"", tmuxctl.Quote(fmt.Sprintf("=%s:%d", sess, winIdx))))
+	lines, err := t.Run(ctx, fmt.Sprintf("list-panes -t %s -F \"#{pane_id}\t#{pane_pid}\"", tmuxctl.Quote(fmt.Sprintf("=%s:=%d", sess, winIdx))))
 	if err != nil {
 		return nil, err
 	}
@@ -319,9 +321,7 @@ func windowPanes(ctx context.Context, t tmuxctl.Transport, sess string, winIdx i
 // resolveWindow turns a window argument (index or name) into indexes within
 // sess. A name may match several windows; all matches are returned.
 func resolveWindow(ctx context.Context, t tmuxctl.Transport, sess, winArg string) ([]int, error) {
-	if n, err := strconv.Atoi(winArg); err == nil {
-		return []int{n}, nil
-	}
+	index, notIndex := strconv.Atoi(winArg)
 	lines, err := t.Run(ctx, fmt.Sprintf("list-windows -t %s -F \"#{window_index}\t#{window_name}\"", tmuxctl.Quote("="+sess)))
 	if err != nil {
 		return nil, err
@@ -329,12 +329,16 @@ func resolveWindow(ctx context.Context, t tmuxctl.Transport, sess, winArg string
 	var idxs []int
 	for _, l := range lines {
 		idxStr, name, ok := strings.Cut(l, "\t")
-		if !ok || name != winArg {
+		n, err := strconv.Atoi(idxStr)
+		if !ok || err != nil {
 			continue
 		}
-		if n, err := strconv.Atoi(idxStr); err == nil {
+		if notIndex == nil && n == index || notIndex != nil && name == winArg {
 			idxs = append(idxs, n)
 		}
+	}
+	if len(idxs) == 0 && notIndex == nil {
+		return nil, fmt.Errorf("no window %d in session %q", index, sess)
 	}
 	if len(idxs) == 0 {
 		return nil, fmt.Errorf("no window named %q in session %q", winArg, sess)
@@ -571,6 +575,18 @@ func init() {
 		if err := fs.Parse(args); err != nil {
 			return 2
 		}
+		// An empty value is a failed $(…) in a script, not a flag left out:
+		// the target would be another one than was meant.
+		empty := ""
+		fs.Visit(func(f *flag.Flag) {
+			if f.Value.String() == "" {
+				empty = f.Name
+			}
+		})
+		if empty != "" {
+			fmt.Fprintf(stderr, "claude-suspend: --%s is empty\n", empty)
+			return 2
+		}
 		pos := fs.Args()
 		const usage = "usage: claude-suspend [--idle-for D] [--dry-run] [--json] [--restart] ([<session>] <window> | --all | --pane %N)"
 		if *pane != "" {
@@ -578,7 +594,7 @@ func init() {
 				fmt.Fprintln(stderr, usage)
 				return 2
 			}
-		} else if !*all && len(pos) == 0 || len(pos) > 2 {
+		} else if *all != (len(pos) == 0) || len(pos) > 2 {
 			fmt.Fprintln(stderr, usage)
 			return 2
 		}
@@ -601,7 +617,7 @@ func init() {
 		// matches as the start of a longer one. A window linked into the
 		// session attached to can still be answered wrongly.
 		open := openAnyTransport
-		if len(pos) == 1 && !*all {
+		if len(pos) == 1 {
 			if err := onOwnServer(cfg.Socket); err != nil {
 				fmt.Fprintln(stderr, "claude-suspend:", err)
 				return 2
@@ -619,11 +635,9 @@ func init() {
 		switch len(pos) {
 		case 1:
 			winArg = pos[0]
-			if !*all && *pane == "" {
-				if sessArg, err = currentSession(ctx, tr, cfg.Socket); err != nil {
-					fmt.Fprintln(stderr, "claude-suspend:", err)
-					return 2
-				}
+			if sessArg, err = currentSession(ctx, tr, cfg.Socket); err != nil {
+				fmt.Fprintln(stderr, "claude-suspend:", err)
+				return 2
 			}
 		case 2:
 			sessArg, winArg = pos[0], pos[1]

@@ -141,9 +141,12 @@ claude-suspend --pane %5    # exactly one pane, wherever it is
 
 With `--pane` a pane that runs no Claude is reported rather than skipped
 silently (`no Claude in the pane`), and so is one already at the placeholder
-(`already suspended`). `--pane` takes no window argument and no `--all`
-(usage error, exit 2). So are an empty session or window name, which a failed
-`$(…)` in a script gives, and a negative window index.
+(`already suspended`). A number is a window's index and nothing else: where
+there is no window 5, `5` is an error, not a window whose name starts with it.
+
+`--pane`, `--all` and a window are three ways to name the target: more than one
+of them is a usage error (exit 2). So are an empty session or window name or an
+empty flag, which a failed `$(…)` in a script gives, and a negative window index.
 
 `--socket NAME` picks another tmux server (`tmux -L NAME`). With `--pane`,
 `--all` or a session and a window, the server needs no session named like the
